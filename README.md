@@ -19,12 +19,12 @@ Self-audit, same tool on this repo's own skills:
 
 ```
 $ python3 scripts/trim.py diet skills
-Always-on instruction bill: ~1325 tokens (3 files, descriptions ~87 resident)
+Always-on instruction bill: ~1348 tokens (3 files, descriptions ~93 resident)
 Suggestions:
   - No bloat found: files are small, descriptions short, no repeated rules.
 ```
 
-Resident cost of the whole suite: **~87 tokens** of descriptions (< 200).
+Resident cost of the whole suite: **~93 tokens** of descriptions (< 200).
 Each `SKILL.md` is under 65 lines. Zero dependencies, local only, no model calls.
 
 ## The three skills
@@ -45,6 +45,7 @@ to the root kernel by a test.
 
 ```bash
 python3 scripts/trim.py diet .                      # instruction bill
+python3 scripts/trim.py diet . --max-tokens 2000    # budget guard, exit 1 if over
 python3 scripts/trim.py squeeze -- pytest -q        # failures only, exit code kept
 python3 scripts/trim.py squeeze -- git diff         # diff as a summary
 python3 scripts/trim.py squeeze --json -- pytest -q # structured counts + lines
