@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.2
+- diet/gate: prune heavy directories with os.walk instead of walking the
+  whole tree with rglob and filtering afterwards; skip list gains
+  .hg/.svn/.nox/coverage/htmlcov/.pnpm-store/.yarn/.svelte-kit
+- squeeze: KEEP case rules fixed - "building wheel" and " e = 1" no
+  longer kept as failures, uppercase "3 PASSED, 1 SKIPPED" summaries
+  are kept again; --max-lines 0 keeps nothing (was: kept everything);
+  git summary reports omitted file count
+- squeeze: go/cargo are real kinds now (detect_kind + --kind choices),
+  as the skill docs already claimed
+- docs: README install command + exit-code table + a symbol example
+  that actually passes; context-diet shows --max-tokens; log-squeeze
+  and fact-gate wording matches the implementation
+
 ## 0.2.1
 - fix Python 3.10 crash: KEEP regex no longer uses (?-i:...) flag
   negation (3.11+ only); WARN/stats stay case-sensitive as before

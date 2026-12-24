@@ -19,7 +19,7 @@ Self-audit, same tool on this repo's own skills:
 
 ```
 $ python3 scripts/trim.py diet skills
-Always-on instruction bill: ~1348 tokens (3 files, descriptions ~93 resident)
+Always-on instruction bill: ~1406 tokens (3 files, descriptions ~93 resident)
 Suggestions:
   - No bloat found: files are small, descriptions short, no repeated rules.
 ```
@@ -41,6 +41,11 @@ kernel (`scripts/trim.py` inside the skill), so copying a single
 skill directory anywhere still works; the copies are kept identical
 to the root kernel by a test.
 
+```bash
+git clone https://github.com/z1620697325/token-trim-kit
+cp -r token-trim-kit/skills/log-squeeze ~/.claude/skills/  # or your agent's skills dir
+```
+
 ## Quick start
 
 ```bash
@@ -50,8 +55,17 @@ python3 scripts/trim.py squeeze -- pytest -q        # failures only, exit code k
 python3 scripts/trim.py squeeze -- git diff         # diff as a summary
 python3 scripts/trim.py squeeze --json -- pytest -q # structured counts + lines
 python3 scripts/trim.py gate .                      # imports/paths/symbols real?
-python3 scripts/trim.py gate . --symbol src/app.py:main
+python3 scripts/trim.py gate scripts --symbol scripts/trim.py:main
 ```
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | OK: within budget / squeezed command passed / gate green |
+| `1` | `diet --max-tokens` budget exceeded |
+| `2` | `gate` found undeclared/missing imports, paths or symbols; also bad path/file arguments |
+| other | `squeeze` preserves the wrapped command's exact exit code |
 
 Python 3.10+, standard library only. Token numbers are documented
 estimates (~4 ASCII chars/token, ~1 token per CJK char) — a bill for
