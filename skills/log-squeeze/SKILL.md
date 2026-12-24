@@ -25,11 +25,14 @@ Zero deps. Local only. Python 3.10+.
 
 ## Commands
 
+`<skill-dir>`: this file's folder.
+
 ```bash
-python3 scripts/trim.py squeeze -- pytest -q
-python3 scripts/trim.py squeeze -- npm run build
-python3 scripts/trim.py squeeze -- git diff
-python3 scripts/trim.py squeeze --file ci.log
+python3 <skill-dir>/scripts/trim.py squeeze -- pytest -q
+python3 <skill-dir>/scripts/trim.py squeeze -- npm run build
+python3 <skill-dir>/scripts/trim.py squeeze -- git diff
+python3 <skill-dir>/scripts/trim.py squeeze --file ci.log
+python3 <skill-dir>/scripts/trim.py squeeze --json -- pytest -q
 ```
 
 ## Rules
@@ -40,22 +43,17 @@ python3 scripts/trim.py squeeze --file ci.log
 
 ## Reading the output
 
-- Token counts are estimates.
-- Compare before/after, not invoices.
-- Odd output? Re-run with `--json`.
-- Never paste secrets into reports.
-- Keep raw evidence for humans.
+- Failures, summaries and the exit code survive; passing noise does not.
+- `--json` adds kind, line/token counts and exit_code. It does not
+  restore dropped lines; re-run one failing test bare for full context.
 
 ## Limits
 
-- Rankings beat exact counts.
-- It never edits files itself.
+- Heuristic filtering; when in doubt, the summary line is the evidence.
 - No model calls. No network.
 
 ## Checklist
 
-- [ ] Ran it on the real project
+- [ ] Wrapped the command instead of running it bare
 - [ ] Compared before/after numbers
-- [ ] Failures and exit codes visible
-- [ ] No success claim without output
-
+- [ ] Failures and exit code visible in the report
