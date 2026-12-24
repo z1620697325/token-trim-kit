@@ -26,9 +26,11 @@ Zero deps. Local only. Python 3.10+.
 
 ## Commands
 
+`<skill-dir>`: this file's folder.
+
 ```bash
-python3 scripts/trim.py diet .
-python3 scripts/trim.py diet . --json
+python3 <skill-dir>/scripts/trim.py diet .
+python3 <skill-dir>/scripts/trim.py diet . --json
 ```
 
 ## Rules
@@ -39,22 +41,17 @@ python3 scripts/trim.py diet . --json
 
 ## Reading the output
 
-- Token counts are estimates.
-- Compare before/after, not invoices.
-- Odd output? Re-run with `--json`.
-- Never paste secrets into reports.
-- Keep raw evidence for humans.
+- Token counts are estimates; compare before/after, not invoices.
+- `--json` gives the same bill structured, for scripts and hooks.
+- Symlinked instruction files count once; heavy dirs are skipped.
 
 ## Limits
 
-- Rankings beat exact counts.
-- It never edits files itself.
+- Rankings beat exact counts. It never edits files; you decide the cuts.
 - No model calls. No network.
 
 ## Checklist
 
-- [ ] Ran it on the real project
-- [ ] Compared before/after numbers
-- [ ] Failures and exit codes visible
-- [ ] No success claim without output
-
+- [ ] Ran it on the real project root
+- [ ] Compared before/after token bill
+- [ ] No rule deleted without showing the bill first
