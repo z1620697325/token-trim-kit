@@ -1,4 +1,5 @@
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -14,6 +15,17 @@ class Diet(unittest.TestCase):
         self.assertEqual(len(r["files"]), 3)
         self.assertGreater(r["total_tokens"], 500)
         self.assertGreaterEqual(len(r["duplicates"]), 1)
+
+    def test_skips_heavy_directories(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "AGENTS.md").write_text("# real\n")
+            for heavy in ("node_modules", ".venv", "__pycache__"):
+                sub = root / heavy / "pkg"
+                sub.mkdir(parents=True)
+                (sub / "AGENTS.md").write_text("# vendored\n" * 50)
+            r = trim.diet_scan(root)
+            self.assertEqual([f["path"] for f in r["files"]], ["AGENTS.md"])
 
     def test_own_skills_stay_lean(self):
         r = trim.diet_scan(Path(__file__).resolve().parents[1] / "skills")
@@ -34,6 +46,18 @@ class Squeeze(unittest.TestCase):
                 "diff --git a/b.py b/b.py\n@@ -2 +2 @@\n-x\n+y\n+z\n")
         out = trim.squeeze_text(diff, "git")
         self.assertIn("2 file(s), +3 -2", out)
+
+    def test_git_stat_and_diff_do_not_double_count(self):
+        diff = (" a.py | 2 +-\n b.py | 3 ++-\n"
+                "diff --git a/a.py b/a.py\n@@ -1 +1 @@\n-old\n+new\n"
+                "diff --git a/b.py b/b.py\n@@ -2 +2 @@\n-x\n+y\n+z\n")
+        out = trim.squeeze_text(diff, "git")
+        self.assertIn("2 file(s), +3 -2", out)
+
+    def test_long_single_line_is_clipped(self):
+        out = trim.squeeze_text("ERROR: " + "A" * 50000 + "\n", "generic")
+        self.assertLess(len(out), 1000)
+        self.assertIn("chars truncated", out)
 
     def test_ansi_stripped_and_dedup(self):
         out = trim.squeeze_text("\x1b[31mERROR boom\x1b[0m\n" * 5, "generic")
