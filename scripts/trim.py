@@ -17,7 +17,7 @@ import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]|\x1b\][^\x07]*\x07")
 
 
@@ -30,6 +30,7 @@ def estimate_tokens(text: str) -> int:
 
 # ---------------------------------------------------------------- diet
 DIET_NAMES = {"AGENTS.md", "CLAUDE.md", "SKILL.md", ".cursorrules", "GEMINI.md"}
+SKIP_PARTS = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", ".tox", ".mypy_cache"}
 
 
 def parse_frontmatter(text: str) -> dict:
@@ -53,7 +54,8 @@ def diet_scan(root: Path) -> dict:
     else:
         candidates = sorted(
             p for p in root.rglob("*")
-            if p.is_file() and p.name in DIET_NAMES and ".git" not in p.parts
+            if p.is_file() and p.name in DIET_NAMES
+            and not (set(p.relative_to(root).parts) & SKIP_PARTS)
         )
     line_owners: dict[str, set[str]] = defaultdict(set)
     for p in candidates:
@@ -125,9 +127,16 @@ NOISE = re.compile(
     r"^\s*at\s+.*\(internal/|^\s*\d+ passing|^\s*[-=]{10,}\s*$)")
 
 
-def squeeze_text(text: str, kind: str = "generic", max_lines: int = 60) -> str:
+def clip_line(line: str, max_line_chars: int) -> str:
+    if max_line_chars and len(line) > max_line_chars:
+        return line[:max_line_chars] + f" ...[+{len(line) - max_line_chars} chars truncated]"
+    return line
+
+
+def squeeze_text(text: str, kind: str = "generic", max_lines: int = 60,
+                 max_line_chars: int = 300) -> str:
     text = ANSI.sub("", text)
-    lines = text.splitlines()
+    lines = [clip_line(line, max_line_chars) for line in text.splitlines()]
     if kind == "git":
         return squeeze_git(lines, max_lines)
     kept: list[str] = []
@@ -165,9 +174,17 @@ def squeeze_text(text: str, kind: str = "generic", max_lines: int = 60) -> str:
 
 def squeeze_git(lines: list[str], max_lines: int) -> str:
     files, adds, dels, hunks = [], 0, 0, []
+    seen_files: set[str] = set()
+
+    def add_file(name: str) -> None:
+        name = name.strip()
+        if name and name not in seen_files:
+            seen_files.add(name)
+            files.append(name)
+
     for line in lines:
         if line.startswith("diff --git "):
-            files.append(line.split(" b/", 1)[-1])
+            add_file(line.split(" b/", 1)[-1])
         elif line.startswith("@@"):
             hunks.append(line)
         elif line.startswith("+") and not line.startswith("+++"):
@@ -175,7 +192,7 @@ def squeeze_git(lines: list[str], max_lines: int) -> str:
         elif line.startswith("-") and not line.startswith("---"):
             dels += 1
         elif "|" in line and re.search(r"\d+\s*[+-]*\s*$", line):  # --stat row
-            files.append(line.strip())
+            add_file(line.split("|", 1)[0])
     out = [f"[squeezed {len(lines)} -> summary] {len(files)} file(s), +{adds} -{dels}"]
     out.extend(f"  {f}" for f in files[:max_lines])
     if hunks:
@@ -208,7 +225,7 @@ def cmd_squeeze(args) -> int:
     else:
         text, code = sys.stdin.read(), 0
         kind = args.kind or detect_kind([], text)
-    print(squeeze_text(text, kind, args.max_lines))
+    print(squeeze_text(text, kind, args.max_lines, args.max_line_chars))
     return code  # never hide the real exit code
 
 
@@ -321,6 +338,8 @@ def main(argv=None) -> int:
     p.add_argument("--kind", choices=["pytest", "jest", "vitest", "npm", "git", "generic"])
     p.add_argument("--file")
     p.add_argument("--max-lines", type=int, default=60)
+    p.add_argument("--max-line-chars", type=int, default=300,
+                   help="clip single lines longer than this (0 = no clip)")
     p.add_argument("command", nargs=argparse.REMAINDER)
     p.set_defaults(func=cmd_squeeze)
 
