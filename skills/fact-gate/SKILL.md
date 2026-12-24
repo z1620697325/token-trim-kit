@@ -38,7 +38,7 @@ python3 <skill-dir>/scripts/trim.py gate . --symbol src/app.py:main
 
 - Exit 2 means not done; do not deliver on a red gate.
 - Stdlib and local modules pass; everything else must be declared.
-- A package existing on the internet is not proof it is installed.
+- A package existing on the internet is not proof it is declared here; gate checks manifests, not installation.
 
 ## Reading the output
 
