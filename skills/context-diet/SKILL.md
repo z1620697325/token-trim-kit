@@ -31,6 +31,7 @@ Zero deps. Local only. Python 3.10+.
 ```bash
 python3 <skill-dir>/scripts/trim.py diet .
 python3 <skill-dir>/scripts/trim.py diet . --json
+python3 <skill-dir>/scripts/trim.py diet . --max-tokens 2000  # exit 1 if over budget
 ```
 
 ## Rules
