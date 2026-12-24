@@ -25,10 +25,12 @@ Zero deps. Local only. Python 3.10+.
 
 ## Commands
 
+`<skill-dir>`: this file's folder.
+
 ```bash
-python3 scripts/trim.py gate .
-python3 scripts/trim.py gate --root . src/app.py
-python3 scripts/trim.py gate . --symbol src/app.py:main
+python3 <skill-dir>/scripts/trim.py gate .
+python3 <skill-dir>/scripts/trim.py gate --root . src/app.py
+python3 <skill-dir>/scripts/trim.py gate . --symbol src/app.py:main
 ```
 
 ## Rules
@@ -39,22 +41,16 @@ python3 scripts/trim.py gate . --symbol src/app.py:main
 
 ## Reading the output
 
-- Token counts are estimates.
-- Compare before/after, not invoices.
-- Odd output? Re-run with `--json`.
-- Never paste secrets into reports.
-- Keep raw evidence for humans.
+- Exit 0 plus the checked count is the evidence; quote it when delivering.
+- `--json` gives ok/checked/problems structured, for CI and hooks.
 
 ## Limits
 
-- Rankings beat exact counts.
-- It never edits files itself.
+- Checks declaration and existence, not API correctness.
 - No model calls. No network.
 
 ## Checklist
 
-- [ ] Ran it on the real project
-- [ ] Compared before/after numbers
-- [ ] Failures and exit codes visible
-- [ ] No success claim without output
-
+- [ ] Gate ran on the changed files or whole project
+- [ ] Every flagged import declared, replaced, or removed
+- [ ] No done-claim without a green gate
