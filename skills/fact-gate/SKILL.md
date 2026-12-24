@@ -30,6 +30,7 @@ Zero deps. Local only. Python 3.10+.
 ```bash
 python3 <skill-dir>/scripts/trim.py gate .
 python3 <skill-dir>/scripts/trim.py gate --root . src/app.py
+python3 <skill-dir>/scripts/trim.py gate . --json
 python3 <skill-dir>/scripts/trim.py gate . --symbol src/app.py:main
 ```
 
