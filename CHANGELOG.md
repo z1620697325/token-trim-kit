@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.1
+- fix Python 3.10 crash: KEEP regex no longer uses (?-i:...) flag
+  negation (3.11+ only); WARN/stats stay case-sensitive as before
+- gate: recognize modern Node builtins (node:test, node:sqlite,
+  constants, diagnostics_channel, sea)
+- diet/gate: skip target/.next/.nuxt/.output/out/.turbo/.cache and
+  pytest/ruff cache directories
+- diet: --max-tokens N budget guard (exit 1 over budget, budget verdict
+  in --json too) for CI/pre-commit use
+- skill docs: log-squeeze trigger mentions go/cargo, fact-gate shows
+  the --json command
+
 ## 0.2.0
 - standalone skills: each skill folder ships its own kernel copy and
   anchors commands to <skill-dir>; a test keeps copies in sync
