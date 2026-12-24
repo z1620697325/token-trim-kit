@@ -1,0 +1,547 @@
+#!/usr/bin/env python3
+"""token-trim-kit: trim before, squeeze during, verify after.
+
+Zero-dependency, local-only, deterministic. Three subcommands:
+  diet     audit always-on agent instructions (AGENTS.md / CLAUDE.md / SKILL.md)
+  squeeze  compress noisy command output, keeping failures and summaries
+  gate     verify imports, paths and symbols against the real project
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+import json
+import re
+import subprocess
+import sys
+from collections import Counter, defaultdict
+from pathlib import Path
+
+VERSION = "0.2.0"
+ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]|\x1b\][^\x07]*\x07")
+
+
+def estimate_tokens(text: str) -> int:
+    """Rough, documented estimate: ~4 ASCII chars/token, ~1 token per CJK char."""
+    cjk = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff" or "\u3040" <= ch <= "\u30ff")
+    rest = len(text) - cjk
+    return cjk + (rest + 3) // 4
+
+
+# ---------------------------------------------------------------- diet
+DIET_NAMES = {"AGENTS.md", "CLAUDE.md", "SKILL.md", ".cursorrules", "GEMINI.md"}
+SKIP_PARTS = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", ".tox", ".mypy_cache"}
+
+
+def parse_frontmatter(text: str) -> dict:
+    if not text.startswith("---"):
+        return {}
+    end = text.find("\n---", 3)
+    if end < 0:
+        return {}
+    out = {}
+    lines = text[3:end].splitlines()
+    i = 0
+    while i < len(lines):
+        m = re.match(r"^([\w-]+):\s*(.*)$", lines[i])
+        if not m:
+            i += 1
+            continue
+        key, val = m.group(1), m.group(2).strip()
+        if val in (">", ">-", "|", "|-"):  # folded/literal block scalar
+            block = []
+            i += 1
+            while i < len(lines) and (lines[i].startswith((" ", "\t")) or not lines[i].strip()):
+                block.append(lines[i].strip())
+                i += 1
+            out[key] = " ".join(x for x in block if x)
+            continue
+        out[key] = val.strip("\"'")
+        i += 1
+    return out
+
+
+def diet_scan(root: Path) -> dict:
+    if not root.exists():
+        raise FileNotFoundError(f"no such path: {root}")
+    files = []
+    if root.is_file():
+        candidates = [root]
+    else:
+        candidates = sorted(
+            p for p in root.rglob("*")
+            if p.is_file() and p.name in DIET_NAMES
+            and not (set(p.relative_to(root).parts) & SKIP_PARTS)
+        )
+    line_owners: dict[str, set[str]] = defaultdict(set)
+    seen_real: set[Path] = set()
+    for p in candidates:
+        real = p.resolve()  # AGENTS.md -> CLAUDE.md symlinks count once
+        if real in seen_real:
+            continue
+        seen_real.add(real)
+        text = p.read_text(encoding="utf-8", errors="replace")
+        fm = parse_frontmatter(text)
+        rel = str(p.relative_to(root)) if root.is_dir() else p.name
+        files.append({
+            "path": rel,
+            "name": fm.get("name", ""),
+            "description_tokens": estimate_tokens(fm.get("description", "")),
+            "lines": text.count("\n") + (1 if text else 0),
+            "chars": len(text),
+            "tokens": estimate_tokens(text),
+        })
+        for raw in text.splitlines():
+            norm = re.sub(r"\s+", " ", raw.strip().lstrip("-*# ").lower())
+            if len(norm) >= 40:  # only substantive rules count as duplicates
+                line_owners[norm].add(rel)
+    files.sort(key=lambda f: -f["tokens"])
+    duplicates = [
+        {"rule": rule[:120], "files": sorted(owners)}
+        for rule, owners in line_owners.items() if len(owners) > 1
+    ]
+    duplicates.sort(key=lambda d: -len(d["files"]))
+    total = sum(f["tokens"] for f in files)
+    resident = sum(f["description_tokens"] for f in files)
+    tips = []
+    for f in files:
+        if f["tokens"] > 2000:
+            tips.append(f"{f['path']} is ~{f['tokens']} tokens; move detail behind a link or a skill.")
+        if f["description_tokens"] > 60:
+            tips.append(f"{f['path']} description is ~{f['description_tokens']} tokens; keep it to 1-2 sentences.")
+    if duplicates:
+        tips.append(f"{len(duplicates)} rule(s) repeat across files; keep one copy, delete the rest.")
+    if not files:
+        tips.append("No instruction files found under this path.")
+    elif not tips:
+        tips.append("No bloat found: files are small, descriptions short, no repeated rules.")
+    return {"files": files, "total_tokens": total, "resident_description_tokens": resident,
+            "duplicates": duplicates, "tips": tips}
+
+
+def cmd_diet(args) -> int:
+    try:
+        report = diet_scan(Path(args.path))
+    except FileNotFoundError as exc:
+        print(f"diet: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+        return 0
+    print(f"Always-on instruction bill: ~{report['total_tokens']} tokens "
+          f"({len(report['files'])} files, descriptions ~{report['resident_description_tokens']} resident)")
+    for f in report["files"]:
+        label = f" [{f['name']}]" if f["name"] else ""
+        print(f"  ~{f['tokens']:>6} tok  {f['lines']:>4} lines  {f['path']}{label}")
+    if report["duplicates"]:
+        print("Repeated rules:")
+        for d in report["duplicates"][:10]:
+            print(f"  x{len(d['files'])} {d['rule']}  ({', '.join(d['files'])})")
+    print("Suggestions:")
+    for t in report["tips"]:
+        print(f"  - {t}")
+    return 0
+
+
+# ---------------------------------------------------------------- squeeze
+KEEP = re.compile(
+    r"(FAILED|ERROR|Error|error:|FAIL|✕|×|AssertionError|assert |Traceback|"
+    r"^\s*E\s|(?-i:WARN|WARNING)|compiled|(?-i:(?<!\w)\d+ (?:passed|failed|skipped))|tests? (ran|passed|failed)|"
+    r"Test Suites:|Tests:|Snapshots:|BUILD|✖|not ok|panic|Exception|"
+    r"npm ERR!|^\s*●\s|Expected:|Received:|^\s*File \"|--- FAIL|^FAIL\s|error\[|"
+    r"test result: FAILED|^\s*✗)", re.I)
+NOISE = re.compile(
+    r"(^\s*$|^\.+$|^\s*\d+%\||Downloading|Collecting |Requirement already|"
+    r"^\s*PASS\s|^\s*✓|^\s*√|node_modules/|\(node:\d+\)|DeprecationWarning|"
+    r"^\s*at\s+.*\(internal/|^\s*\d+ passing|^\s*[-=]{10,}\s*$)")
+
+
+def clip_line(line: str, max_line_chars: int) -> str:
+    if max_line_chars and len(line) > max_line_chars:
+        return line[:max_line_chars] + f" ...[+{len(line) - max_line_chars} chars truncated]"
+    return line
+
+
+def squeeze_report(text: str, kind: str = "generic", max_lines: int = 60,
+                   max_line_chars: int = 300) -> dict:
+    raw = ANSI.sub("", text)
+    raw_lines = raw.splitlines()
+    truncated = sum(1 for line in raw_lines
+                    if max_line_chars and len(line) > max_line_chars)
+    lines = [clip_line(line, max_line_chars) for line in raw_lines]
+    if kind == "git":
+        body = squeeze_git(lines, max_lines).splitlines()
+        return {"kind": kind, "raw_lines": len(raw_lines), "kept_lines": len(body),
+                "omitted_lines": 0, "truncated_lines": truncated,
+                "raw_tokens": estimate_tokens(raw),
+                "kept_tokens": estimate_tokens("\n".join(body)), "lines": body}
+    kept: list[str] = []
+    seen: Counter = Counter()
+    context = 0
+    for i, line in enumerate(lines):
+        stripped = line.rstrip()
+        if KEEP.search(stripped):
+            context = 3  # keep a little context after a failure line
+            seen[stripped] += 1
+            if seen[stripped] == 1:
+                kept.append(stripped)
+            continue
+        if NOISE.search(stripped):
+            continue
+        if context > 0:
+            context -= 1
+            if stripped not in kept[-3:]:
+                kept.append(stripped)
+            continue
+        # generic: keep first occurrence of informative lines only
+        if kind == "generic" and len(stripped) > 3 and seen[stripped] == 0:
+            seen[stripped] += 1
+            kept.append(stripped)
+    repeated = [f"  (x{n}) {line}" for line, n in seen.items() if n > 2]
+    omitted = 0
+    if len(kept) > max_lines:  # keep head AND tail: summaries live at the end
+        head = max_lines // 2
+        tail = max_lines - head
+        omitted = len(kept) - max_lines
+        out = kept[:head] + [f"  ... {omitted} more kept lines omitted"] + kept[-tail:]
+    else:
+        out = list(kept)
+    if repeated:
+        out.append("Repeated lines (deduplicated):")
+        out.extend(repeated[:10])
+    return {"kind": kind, "raw_lines": len(raw_lines), "kept_lines": len(out),
+            "omitted_lines": omitted, "truncated_lines": truncated,
+            "raw_tokens": estimate_tokens(raw),
+            "kept_tokens": estimate_tokens("\n".join(out)), "lines": out}
+
+
+def squeeze_text(text: str, kind: str = "generic", max_lines: int = 60,
+                 max_line_chars: int = 300) -> str:
+    report = squeeze_report(text, kind, max_lines, max_line_chars)
+    if kind == "git":
+        return "\n".join(report["lines"])
+    header = f"[squeezed {report['raw_lines']} -> {len(report['lines'])} lines]"
+    return "\n".join([header] + report["lines"])
+
+
+def squeeze_git(lines: list[str], max_lines: int) -> str:
+    files, adds, dels, hunks = [], 0, 0, []
+    seen_files: set[str] = set()
+
+    def add_file(name: str) -> None:
+        name = name.strip()
+        if name and name not in seen_files:
+            seen_files.add(name)
+            files.append(name)
+
+    for line in lines:
+        if line.startswith("diff --git "):
+            add_file(line.split(" b/", 1)[-1])
+        elif line.startswith("@@"):
+            hunks.append(line)
+        elif line.startswith("+") and not line.startswith("+++"):
+            adds += 1
+        elif line.startswith("-") and not line.startswith("---"):
+            dels += 1
+        elif "|" in line and re.search(r"\d+\s*[+-]*\s*$", line):  # --stat row
+            add_file(line.split("|", 1)[0])
+    out = [f"[squeezed {len(lines)} -> summary] {len(files)} file(s), +{adds} -{dels}"]
+    out.extend(f"  {f}" for f in files[:max_lines])
+    if hunks:
+        out.append(f"  {len(hunks)} hunk(s); first: {hunks[0]}")
+    return "\n".join(out)
+
+
+def detect_kind(command: list[str], text: str) -> str:
+    joined = " ".join(command)
+    for name in ("pytest", "jest", "vitest", "npm", "pnpm", "yarn"):
+        if name in joined:
+            return "npm" if name in ("npm", "pnpm", "yarn") else name
+    if joined.startswith("git diff") or text.startswith("diff --git"):
+        return "git"
+    if "test session starts" in text or "short test summary" in text:
+        return "pytest"
+    if "Test Suites:" in text:
+        return "jest"
+    return "generic"
+
+
+def cmd_squeeze(args) -> int:
+    if args.command:
+        proc = subprocess.run(args.command, capture_output=True, text=True)
+        text, code = proc.stdout + proc.stderr, proc.returncode
+        kind = args.kind or detect_kind(args.command, text)
+    elif args.file:
+        if not Path(args.file).exists():
+            print(f"squeeze: no such file: {args.file}", file=sys.stderr)
+            return 2
+        text, code = Path(args.file).read_text(encoding="utf-8", errors="replace"), 0
+        kind = args.kind or detect_kind([], text)
+    else:
+        text, code = sys.stdin.read(), 0
+        kind = args.kind or detect_kind([], text)
+    if args.json:
+        report = squeeze_report(text, kind, args.max_lines, args.max_line_chars)
+        report["exit_code"] = code
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+    else:
+        print(squeeze_text(text, kind, args.max_lines, args.max_line_chars))
+    return code  # never hide the real exit code
+
+
+# ---------------------------------------------------------------- gate
+PY_IMPORT = re.compile(r"^\s*(?:from|import)\s+([A-Za-z_][\w]*)", re.M)
+JS_IMPORT = re.compile(
+    r"""(?:from\s+|require\(\s*|import\s*\(\s*|import\s+)['"]([^'"]+)['"]""")
+NODE_BUILTINS = {
+    "assert", "async_hooks", "buffer", "child_process", "cluster", "console",
+    "crypto", "dgram", "dns", "domain", "events", "fs", "http", "http2",
+    "https", "inspector", "module", "net", "os", "path", "perf_hooks",
+    "process", "punycode", "querystring", "readline", "repl", "stream",
+    "string_decoder", "sys", "timers", "tls", "trace_events", "tty", "url",
+    "util", "v8", "vm", "wasi", "worker_threads", "zlib",
+}
+JS_SUFFIXES = (".js", ".ts", ".tsx", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".json")
+
+
+def _py_dep_name(spec: str) -> str:
+    m = re.match(r"\s*([A-Za-z0-9_.-]+)", spec)
+    return m.group(1).lower().replace("_", "-") if m else ""
+
+
+def _deps_from_package_json(pkg: Path, js_deps: set[str], depth: int = 0) -> None:
+    try:
+        data = json.loads(pkg.read_text(encoding="utf-8", errors="replace"))
+    except (json.JSONDecodeError, OSError):
+        return  # a broken manifest must not crash the gate
+    if not isinstance(data, dict):
+        return
+    if depth > 0 and isinstance(data.get("name"), str):
+        js_deps.add(data["name"])  # workspace sibling packages are importable
+    for key in ("dependencies", "devDependencies", "peerDependencies",
+                "optionalDependencies", "bundledDependencies"):
+        value = data.get(key)
+        if isinstance(value, dict):
+            js_deps.update(value.keys())
+        elif isinstance(value, list):
+            js_deps.update(str(v) for v in value)
+    if depth == 0:  # npm/yarn workspaces: sibling names + their deps count
+        ws = data.get("workspaces")
+        patterns = ws if isinstance(ws, list) else (
+            ws.get("packages", []) if isinstance(ws, dict) else [])
+        for pattern in patterns:
+            if not isinstance(pattern, str):
+                continue
+            for child in sorted(pkg.parent.glob(pattern.rstrip("/") + "/package.json")):
+                _deps_from_package_json(child, js_deps, depth=1)
+
+
+def _deps_from_pyproject(f: Path, py_deps: set[str]) -> None:
+    text = f.read_text(encoding="utf-8", errors="replace")
+    try:
+        import tomllib
+    except ModuleNotFoundError:  # Python 3.10: only scan dependency arrays
+        for arr in re.findall(r"dependencies\s*=\s*\[(.*?)\]", text, re.S):
+            for spec in re.findall(r"""['"]([^'"]+)['"]""", arr):
+                if name := _py_dep_name(spec):
+                    py_deps.add(name)
+        return
+    try:
+        data = tomllib.loads(text)
+    except Exception:
+        return
+    project = data.get("project") or {}
+    specs = list(project.get("dependencies") or [])
+    for group in (project.get("optional-dependencies") or {}).values():
+        specs.extend(group or [])
+    for group in (data.get("dependency-groups") or {}).values():
+        specs.extend(x for x in (group or []) if isinstance(x, str))
+    poetry = ((data.get("tool") or {}).get("poetry") or {}).get("dependencies") or {}
+    py_deps.update(k.lower().replace("_", "-") for k in poetry if k.lower() != "python")
+    for spec in specs:
+        if isinstance(spec, str) and (name := _py_dep_name(spec)):
+            py_deps.add(name)
+
+
+def declared_deps(root: Path) -> tuple[set[str], set[str]]:
+    """(python deps, js deps) declared in manifests directly under root."""
+    py_deps: set[str] = set()
+    js_deps: set[str] = set()
+    pkg = root / "package.json"
+    if pkg.exists():
+        _deps_from_package_json(pkg, js_deps)
+    if (root / "pyproject.toml").exists():
+        _deps_from_pyproject(root / "pyproject.toml", py_deps)
+    for name in ("requirements.txt", "requirements-dev.txt"):
+        f = root / name
+        if not f.exists():
+            continue
+        for raw in f.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw.split(" #", 1)[0].strip()
+            if not line or line.startswith(("#", "-")):
+                continue  # comments and -r/-e/--index-url options declare nothing
+            if dep := _py_dep_name(line):
+                py_deps.add(dep)
+    return py_deps, js_deps
+
+
+def _deps_for_file(f: Path, root: Path, cache: dict) -> tuple[set[str], set[str]]:
+    """Manifests from the file's directory up to root (monorepo subpackages)."""
+    py_deps, js_deps = set(), set()
+    dirs = []
+    d = f.parent
+    while True:
+        dirs.append(d)
+        if d == root or root not in d.parents:
+            break
+        d = d.parent
+    for d in dirs:
+        if d not in cache:
+            cache[d] = declared_deps(d)
+        py_deps |= cache[d][0]
+        js_deps |= cache[d][1]
+    return py_deps, js_deps
+
+
+def _resolve_under(root: Path, target: Path) -> Path:
+    if target.is_absolute():
+        return target
+    candidate = root / target
+    return candidate if candidate.exists() or not target.exists() else target
+
+
+def _is_local_py(mod: str, f: Path, root: Path) -> bool:
+    bases = [root, root / "src", root / "scripts", f.parent, f.parent / "src"]
+    d = f.parent
+    while root in d.parents:  # ancestors up to root, incl. their src/ layouts
+        bases += [d, d / "src", d / "scripts"]
+        d = d.parent
+    return any((b / f"{mod}.py").exists() or (b / mod).is_dir() for b in bases)
+
+
+def _js_target_exists(base: Path) -> bool:
+    if base.exists() and base.is_file():
+        return True
+    candidates = [base.with_suffix(sfx) for sfx in JS_SUFFIXES]
+    if base.suffix in (".js", ".mjs", ".cjs"):  # TS ESM: ./foo.js means foo.ts
+        candidates += [base.with_suffix(sfx) for sfx in (".ts", ".tsx", ".mts")]
+    candidates += [base / f"index{sfx}" for sfx in JS_SUFFIXES]
+    return any(c.exists() for c in candidates)
+
+
+def gate_check(root: Path, targets: list[Path], symbols: list[str]) -> dict:
+    stdlib = getattr(sys, "stdlib_module_names", set())
+    problems, checked = [], 0
+    cache: dict = {}
+    for raw_target in targets:
+        target = _resolve_under(root, raw_target)
+        if not target.exists():
+            problems.append(f"missing path: {raw_target}")
+            continue
+        if target.is_dir():
+            files = [p for p in target.rglob("*")
+                     if p.suffix in (".py", ".js", ".ts", ".tsx", ".jsx", ".mjs", ".cjs")
+                     and not (set(p.relative_to(target).parts) & SKIP_PARTS)]
+        else:
+            files = [target]
+        for f in files:
+            py_deps, js_deps = _deps_for_file(f, root, cache)
+            text = f.read_text(encoding="utf-8", errors="replace")
+            if f.suffix == ".py":
+                try:
+                    tree = ast.parse(text)
+                    mods = set()
+                    for node in ast.walk(tree):
+                        if isinstance(node, ast.Import):
+                            mods.update(a.name.split(".")[0] for a in node.names)
+                        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+                            mods.add(node.module.split(".")[0])
+                except SyntaxError:
+                    mods = set(PY_IMPORT.findall(text))
+                for mod in sorted(mods):
+                    checked += 1
+                    if (mod not in stdlib and not _is_local_py(mod, f, root)
+                            and mod.lower().replace("_", "-") not in py_deps):
+                        problems.append(f"{f}: import '{mod}' is not stdlib, local, or declared")
+            else:
+                for spec in JS_IMPORT.findall(text):
+                    checked += 1
+                    if spec.startswith("."):
+                        if not _js_target_exists(f.parent / spec):
+                            problems.append(f"{f}: relative import '{spec}' does not exist")
+                    elif spec.startswith("/"):
+                        if not _js_target_exists(root / spec.lstrip("/")):
+                            problems.append(f"{f}: import '{spec}' does not exist under root")
+                    else:
+                        bare = spec[5:] if spec.startswith("node:") else spec
+                        if bare.split("/")[0] in NODE_BUILTINS:
+                            continue
+                        pkg_name = "/".join(spec.split("/")[:2]) if spec.startswith("@") else spec.split("/")[0]
+                        if pkg_name not in js_deps:
+                            problems.append(f"{f}: package '{pkg_name}' is not declared in package.json")
+    for spec in symbols:
+        if ":" not in spec:
+            problems.append(f"bad --symbol '{spec}', expected path:name")
+            continue
+        path_str, name = spec.rsplit(":", 1)
+        p = _resolve_under(root, Path(path_str))
+        if not p.exists():
+            problems.append(f"missing path for symbol: {path_str}")
+        elif not re.search(rf"\b(?:def|class|function|const|let|var)\s+{re.escape(name)}\b",
+                           p.read_text(encoding="utf-8", errors="replace")):
+            problems.append(f"symbol '{name}' not found in {path_str}")
+        else:
+            checked += 1
+    return {"ok": not problems, "checked": checked, "problems": problems}
+
+
+def cmd_gate(args) -> int:
+    targets = [Path(t) for t in args.targets] or [Path(".")]
+    report = gate_check(Path(args.root), targets, args.symbol or [])
+    if args.json:
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+    elif report["ok"]:
+        print(f"fact-gate: OK ({report['checked']} imports/symbols verified)")
+    else:
+        print("fact-gate: FAILED")
+        for p in report["problems"]:
+            print(f"  - {p}")
+    return 0 if report["ok"] else 2
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(prog="trim", description=__doc__)
+    parser.add_argument("--version", action="version", version=VERSION)
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("diet", help="audit always-on instruction files")
+    p.add_argument("path", nargs="?", default=".")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_diet)
+
+    p = sub.add_parser("squeeze", help="compress noisy output; exit code preserved")
+    p.add_argument("--kind", choices=["pytest", "jest", "vitest", "npm", "git", "generic"])
+    p.add_argument("--file")
+    p.add_argument("--max-lines", type=int, default=60)
+    p.add_argument("--json", action="store_true",
+                   help="structured report: kind, exit_code, line/token counts, lines")
+    p.add_argument("--max-line-chars", type=int, default=300,
+                   help="clip single lines longer than this (0 = no clip)")
+    p.add_argument("command", nargs=argparse.REMAINDER)
+    p.set_defaults(func=cmd_squeeze)
+
+    p = sub.add_parser("gate", help="verify imports/paths/symbols are real")
+    p.add_argument("--root", default=".")
+    p.add_argument("--symbol", action="append")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("targets", nargs="*")
+    p.set_defaults(func=cmd_gate)
+
+    args = parser.parse_args(argv)
+    if getattr(args, "command", None) and args.command[:1] == ["--"]:
+        args.command = args.command[1:]
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
