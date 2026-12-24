@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.2.0
+- standalone skills: each skill folder ships its own kernel copy and
+  anchors commands to <skill-dir>; a test keeps copies in sync
+- squeeze --json: structured kind/exit_code/line+token counts/lines
+- squeeze: keep npm ERR!, jest/vitest failure blocks, go/cargo failures;
+  head+tail truncation so the summary survives; lowercase warnings no
+  longer crowd out failures
+- gate: declared_deps rewritten (tomllib pyproject, clean requirements
+  parsing, workspaces, broken manifests no longer crash, python/js deps
+  no longer cross-validate); skip heavy dirs; --root resolves relative
+  targets/symbols; src-layout and Node builtins recognized; export-from
+  and dynamic imports checked
+- diet: missing path is an error, symlinked instruction files count
+  once, empty result says so, multiline frontmatter descriptions parse
+- skill docs: shared tail sections replaced with skill-specific ones
+
 ## 0.1.1
 - diet: skip node_modules/.venv/__pycache__/dist/build and other heavy directories
 - squeeze: clip single lines over 300 chars by default (--max-line-chars, 0 disables)
