@@ -59,6 +59,26 @@ class Diet(unittest.TestCase):
             self.assertEqual(trim.main(["diet", str(root), "--max-tokens", str(total - 1)]), 1)
             self.assertEqual(trim.main(["diet", str(root), "--max-tokens", "1", "--json"]), 1)
 
+    def test_walk_prunes_instead_of_rglob_filtering(self):
+        # Regression: rglob("*") walked INTO node_modules/.venv/.git and
+        # filtered afterwards. Pruning must not call rglob at all.
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "AGENTS.md").write_text("# real\n")
+            (root / "app.py").write_text("import json\n")
+            for heavy in (".hg", ".svn", "coverage", "htmlcov", ".yarn"):
+                sub = root / heavy / "pkg"
+                sub.mkdir(parents=True)
+                (sub / "AGENTS.md").write_text("# vendored\n" * 50)
+                (sub / "junk.py").write_text("import ghostpkg\n")
+            with mock.patch.object(Path, "rglob",
+                                   side_effect=AssertionError("rglob used")):
+                r = trim.diet_scan(root)
+                g = trim.gate_check(root, [root], [])
+            self.assertEqual([f["path"] for f in r["files"]], ["AGENTS.md"])
+            self.assertTrue(g["ok"], g["problems"])
+
     def test_own_skills_stay_lean(self):
         r = trim.diet_scan(Path(__file__).resolve().parents[1] / "skills")
         self.assertLess(r["resident_description_tokens"], 200)
@@ -73,6 +93,29 @@ class Squeeze(unittest.TestCase):
         self.assertFalse(trim.KEEP.search("warn something lowercase"))
         self.assertTrue(trim.KEEP.search("12 passed in 1.2s"))
         self.assertTrue(trim.KEEP.search("error: boom"))  # rest stays case-insensitive
+
+    def test_keep_case_rules(self):
+        # Case-sensitive tokens must not match ordinary lowercase chatter,
+        # and uppercase stats summaries must survive.
+        self.assertFalse(trim.KEEP.search("Step 2: building wheel..."))
+        self.assertFalse(trim.KEEP.search(" e = 1"))
+        self.assertTrue(trim.KEEP.search("BUILD FAILED in 3s"))
+        self.assertTrue(trim.KEEP.search("E   AssertionError: boom"))
+        self.assertTrue(trim.KEEP.search("3 PASSED, 1 SKIPPED"))
+        self.assertTrue(trim.KEEP.search('  File "app.py", line 3'))
+
+    def test_max_lines_zero_keeps_nothing(self):
+        log = "\n".join(f"ERROR line {i}" for i in range(5)) + "\n"
+        report = trim.squeeze_report(log, "pytest", max_lines=0)
+        self.assertEqual(report["omitted_lines"], 5)
+        self.assertNotIn("ERROR line 0", report["lines"])
+
+    def test_go_and_cargo_kinds(self):
+        self.assertEqual(trim.detect_kind(["go", "test", "./..."], ""), "go")
+        self.assertEqual(trim.detect_kind(["cargo", "test"], ""), "cargo")
+        self.assertEqual(trim.detect_kind([], "--- FAIL: TestX (0.00s)"), "go")
+        out = trim.squeeze_text("=== RUN TestX\n--- FAIL: TestX (0.00s)\nFAIL\n", "go")
+        self.assertIn("--- FAIL: TestX", out)
 
     def test_pytest_keeps_failures_drops_passes(self):
         log = (FIX / "pytest-noisy.log").read_text()
