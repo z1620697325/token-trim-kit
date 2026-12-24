@@ -22,7 +22,7 @@ class Diet(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             (root / "AGENTS.md").write_text("# real\n")
-            for heavy in ("node_modules", ".venv", "__pycache__"):
+            for heavy in ("node_modules", ".venv", "__pycache__", "target", ".next", ".cache"):
                 sub = root / heavy / "pkg"
                 sub.mkdir(parents=True)
                 (sub / "AGENTS.md").write_text("# vendored\n" * 50)
@@ -50,12 +50,30 @@ class Diet(unittest.TestCase):
             "---\nname: demo\ndescription: >\n  first part\n  second part\n---\nbody\n")
         self.assertEqual(fm["description"], "first part second part")
 
+    def test_budget_guard_exit_codes(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "AGENTS.md").write_text("# rules\n" + "word " * 200)
+            total = trim.diet_scan(root)["total_tokens"]
+            self.assertEqual(trim.main(["diet", str(root), "--max-tokens", str(total)]), 0)
+            self.assertEqual(trim.main(["diet", str(root), "--max-tokens", str(total - 1)]), 1)
+            self.assertEqual(trim.main(["diet", str(root), "--max-tokens", "1", "--json"]), 1)
+
     def test_own_skills_stay_lean(self):
         r = trim.diet_scan(Path(__file__).resolve().parents[1] / "skills")
         self.assertLess(r["resident_description_tokens"], 200)
 
 
 class Squeeze(unittest.TestCase):
+    def test_keep_regex_is_python310_compatible(self):
+        src = (Path(__file__).resolve().parents[1] / "scripts" / "trim.py").read_text()
+        self.assertNotIn("(?-i", src)  # flag negation needs Python 3.11+
+        self.assertTrue(trim.KEEP.search("WARN something"))
+        self.assertTrue(trim.KEEP.search("WARNING: careful"))
+        self.assertFalse(trim.KEEP.search("warn something lowercase"))
+        self.assertTrue(trim.KEEP.search("12 passed in 1.2s"))
+        self.assertTrue(trim.KEEP.search("error: boom"))  # rest stays case-insensitive
+
     def test_pytest_keeps_failures_drops_passes(self):
         log = (FIX / "pytest-noisy.log").read_text()
         out = trim.squeeze_text(log, "pytest")
@@ -139,7 +157,8 @@ class Gate(unittest.TestCase):
             root = Path(d)
             (root / "src").mkdir()
             (root / "src" / "app.ts").write_text(
-                "import fs from 'node:fs'\nimport {x} from './util.js'\n"
+                "import fs from 'node:fs'\nimport test from 'node:test'\n"
+                "import {DatabaseSync} from 'node:sqlite'\nimport {x} from './util.js'\n"
                 "export {y} from './util'\nconst z = import('./util')\n")
             (root / "src" / "util.ts").write_text("export const x = 1\n")
             (root / "src" / "main.py").write_text("import helper\n\ndef main():\n    pass\n")
