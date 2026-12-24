@@ -11,13 +11,14 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import os
 import re
 import subprocess
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
-VERSION = "0.2.1"
+VERSION = "0.2.2"
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]|\x1b\][^\x07]*\x07")
 
 
@@ -30,10 +31,21 @@ def estimate_tokens(text: str) -> int:
 
 # ---------------------------------------------------------------- diet
 DIET_NAMES = {"AGENTS.md", "CLAUDE.md", "SKILL.md", ".cursorrules", "GEMINI.md"}
-SKIP_PARTS = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist",
-              "build", ".tox", ".mypy_cache", "target", ".next", ".nuxt",
-              ".output", "out", ".turbo", ".cache", ".pytest_cache",
-              ".ruff_cache"}
+SKIP_PARTS = {".git", ".hg", ".svn", "node_modules", ".venv", "venv",
+              "__pycache__", "dist", "build", ".tox", ".nox", ".mypy_cache",
+              "target", ".next", ".nuxt", ".output", "out", ".turbo",
+              ".cache", ".pytest_cache", ".ruff_cache", "coverage",
+              "htmlcov", ".pnpm-store", ".yarn", ".svelte-kit"}
+
+
+def _walk_files(root: Path):
+    """Yield files under root, pruning SKIP_PARTS dirs instead of walking
+    into them and filtering afterwards (rglob still stats every file in
+    node_modules/.venv/.git). Symlinked dirs are not followed."""
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_PARTS)
+        for name in sorted(filenames):
+            yield Path(dirpath) / name
 
 
 def parse_frontmatter(text: str) -> dict:
@@ -71,11 +83,8 @@ def diet_scan(root: Path) -> dict:
     if root.is_file():
         candidates = [root]
     else:
-        candidates = sorted(
-            p for p in root.rglob("*")
-            if p.is_file() and p.name in DIET_NAMES
-            and not (set(p.relative_to(root).parts) & SKIP_PARTS)
-        )
+        candidates = sorted(p for p in _walk_files(root)
+                              if p.name in DIET_NAMES)
     line_owners: dict[str, set[str]] = defaultdict(set)
     seen_real: set[Path] = set()
     for p in candidates:
@@ -157,15 +166,18 @@ def cmd_diet(args) -> int:
 
 # ---------------------------------------------------------------- squeeze
 # Scoped case-insensitive groups only: flag negation needs Python 3.11+, and
-# this kit promises 3.10+. WARN/WARNING and "N passed" stats stay
-# case-sensitive so lowercase warning chatter does not crowd out failures.
+# this kit promises 3.10+. Tokens whose lowercase form is ordinary chatter
+# stay case-sensitive OUTSIDE the (?i:...) groups: WARN/WARNING/Warning:,
+# "N passed" stats, pytest's "E " prefix, traceback File lines, gradle
+# BUILD (\b so "building wheel" does not match), go's ^FAIL.
 KEEP = re.compile(
-    r"(?i:FAILED|ERROR|Error|error:|FAIL|✕|×|AssertionError|assert |Traceback|"
-    r"^\s*E\s)|WARN|WARNING|(?i:compiled)|(?<!\w)\d+ (?:passed|failed|skipped)|"
-    r"(?i:tests? (ran|passed|failed)|"
-    r"Test Suites:|Tests:|Snapshots:|BUILD|✖|not ok|panic|Exception|"
-    r"npm ERR!|^\s*●\s|Expected:|Received:|^\s*File \"|--- FAIL|^FAIL\s|error\[|"
-    r"test result: FAILED|^\s*✗)")
+    r"(?i:FAILED|ERROR|FAIL|✕|×|AssertionError|assert |Traceback|compiled|"
+    r"tests? (ran|passed|failed)|Test Suites:|Tests:|Snapshots:|✖|not ok|"
+    r"panic|Exception|npm ERR!|^\s*●\s|Expected:|Received:|--- FAIL|"
+    r"error\[|test result: FAILED|^\s*✗)"
+    r"|Error|error:|WARN|WARNING|Warning:|"
+    r"(?<!\w)\d+ (?:passed|failed|skipped|PASSED|FAILED|SKIPPED)|"
+    r"^\s*E\s|^\s*File \"|^FAIL\s|\bBUILD\b")
 NOISE = re.compile(
     r"(^\s*$|^\.+$|^\s*\d+%\||Downloading|Collecting |Requirement already|"
     r"^\s*PASS\s|^\s*✓|^\s*√|node_modules/|\(node:\d+\)|DeprecationWarning|"
@@ -188,7 +200,7 @@ def squeeze_report(text: str, kind: str = "generic", max_lines: int = 60,
     if kind == "git":
         body = squeeze_git(lines, max_lines).splitlines()
         return {"kind": kind, "raw_lines": len(raw_lines), "kept_lines": len(body),
-                "omitted_lines": 0, "truncated_lines": truncated,
+                "omitted_lines": squeeze_git.omitted, "truncated_lines": truncated,
                 "raw_tokens": estimate_tokens(raw),
                 "kept_tokens": estimate_tokens("\n".join(body)), "lines": body}
     kept: list[str] = []
@@ -215,11 +227,14 @@ def squeeze_report(text: str, kind: str = "generic", max_lines: int = 60,
             kept.append(stripped)
     repeated = [f"  (x{n}) {line}" for line, n in seen.items() if n > 2]
     omitted = 0
+    max_lines = max(0, max_lines)
     if len(kept) > max_lines:  # keep head AND tail: summaries live at the end
         head = max_lines // 2
         tail = max_lines - head
         omitted = len(kept) - max_lines
-        out = kept[:head] + [f"  ... {omitted} more kept lines omitted"] + kept[-tail:]
+        # kept[-0:] is the whole list; max_lines=0 must keep nothing
+        out = (kept[:head] + [f"  ... {omitted} more kept lines omitted"]
+               + (kept[-tail:] if tail else []))
     else:
         out = list(kept)
     if repeated:
@@ -261,8 +276,12 @@ def squeeze_git(lines: list[str], max_lines: int) -> str:
             dels += 1
         elif "|" in line and re.search(r"\d+\s*[+-]*\s*$", line):  # --stat row
             add_file(line.split("|", 1)[0])
+    max_lines = max(0, max_lines)
+    squeeze_git.omitted = max(0, len(files) - max_lines)
     out = [f"[squeezed {len(lines)} -> summary] {len(files)} file(s), +{adds} -{dels}"]
     out.extend(f"  {f}" for f in files[:max_lines])
+    if squeeze_git.omitted:
+        out.append(f"  ... {squeeze_git.omitted} more file(s) omitted")
     if hunks:
         out.append(f"  {len(hunks)} hunk(s); first: {hunks[0]}")
     return "\n".join(out)
@@ -270,9 +289,15 @@ def squeeze_git(lines: list[str], max_lines: int) -> str:
 
 def detect_kind(command: list[str], text: str) -> str:
     joined = " ".join(command)
-    for name in ("pytest", "jest", "vitest", "npm", "pnpm", "yarn"):
+    if re.search(r"(?:^|\s)go\s+test\b", joined):  # not "cargo test"
+        return "go"
+    for name in ("pytest", "jest", "vitest", "npm", "pnpm", "yarn", "cargo"):
         if name in joined:
             return "npm" if name in ("npm", "pnpm", "yarn") else name
+    if "--- FAIL" in text or "FAIL\t" in text:
+        return "go"
+    if "test result:" in text or "panicked at" in text:
+        return "cargo"
     if joined.startswith("git diff") or text.startswith("diff --git"):
         return "git"
     if "test session starts" in text or "short test summary" in text:
@@ -457,9 +482,9 @@ def gate_check(root: Path, targets: list[Path], symbols: list[str]) -> dict:
             problems.append(f"missing path: {raw_target}")
             continue
         if target.is_dir():
-            files = [p for p in target.rglob("*")
-                     if p.suffix in (".py", ".js", ".ts", ".tsx", ".jsx", ".mjs", ".cjs")
-                     and not (set(p.relative_to(target).parts) & SKIP_PARTS)]
+            files = sorted(p for p in _walk_files(target)
+                           if p.suffix in (".py", ".js", ".ts", ".tsx",
+                                           ".jsx", ".mjs", ".cjs"))
         else:
             files = [target]
         for f in files:
@@ -540,7 +565,7 @@ def main(argv=None) -> int:
     p.set_defaults(func=cmd_diet)
 
     p = sub.add_parser("squeeze", help="compress noisy output; exit code preserved")
-    p.add_argument("--kind", choices=["pytest", "jest", "vitest", "npm", "git", "generic"])
+    p.add_argument("--kind", choices=["pytest", "jest", "vitest", "npm", "go", "cargo", "git", "generic"])
     p.add_argument("--file")
     p.add_argument("--max-lines", type=int, default=60)
     p.add_argument("--json", action="store_true",
