@@ -1,3 +1,5 @@
+import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -26,6 +28,27 @@ class Diet(unittest.TestCase):
                 (sub / "AGENTS.md").write_text("# vendored\n" * 50)
             r = trim.diet_scan(root)
             self.assertEqual([f["path"] for f in r["files"]], ["AGENTS.md"])
+
+    def test_missing_path_is_an_error(self):
+        with self.assertRaises(FileNotFoundError):
+            trim.diet_scan(Path("/nonexistent-trim-kit-path"))
+
+    def test_symlinked_instruction_counts_once(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "CLAUDE.md").write_text("# rules\n" + "x" * 100 + "\n")
+            try:
+                (root / "AGENTS.md").symlink_to(root / "CLAUDE.md")
+            except OSError:
+                self.skipTest("symlinks unavailable")
+            r = trim.diet_scan(root)
+            self.assertEqual(len(r["files"]), 1)
+            self.assertEqual(r["duplicates"], [])
+
+    def test_multiline_frontmatter_description(self):
+        fm = trim.parse_frontmatter(
+            "---\nname: demo\ndescription: >\n  first part\n  second part\n---\nbody\n")
+        self.assertEqual(fm["description"], "first part second part")
 
     def test_own_skills_stay_lean(self):
         r = trim.diet_scan(Path(__file__).resolve().parents[1] / "skills")
@@ -59,6 +82,28 @@ class Squeeze(unittest.TestCase):
         self.assertLess(len(out), 1000)
         self.assertIn("chars truncated", out)
 
+    def test_npm_and_jest_failures_survive(self):
+        out = trim.squeeze_text("npm ERR! Missing script: \"x\"\n", "npm")
+        self.assertIn("npm ERR!", out)
+        jest = ("FAIL a.test.ts\n  ● test1\n    Expected: 1\n    Received: 2\n"
+                "  ● test2\n    Expected: 3\n")
+        out = trim.squeeze_text(jest, "jest")
+        for needle in ("● test1", "Expected: 1", "Received: 2", "● test2"):
+            self.assertIn(needle, out)
+
+    def test_tail_summary_survives_truncation(self):
+        log = "\n".join(f"ERROR line {i}" for i in range(200)) + "\n2 failed, 400 passed\n"
+        out = trim.squeeze_text(log, "pytest", max_lines=20)
+        self.assertIn("2 failed, 400 passed", out)
+        self.assertIn("omitted", out)
+
+    def test_squeeze_json_report(self):
+        report = trim.squeeze_report("ERROR boom\nnoise\n", "generic")
+        self.assertEqual(report["kind"], "generic")
+        self.assertEqual(report["raw_lines"], 2)
+        self.assertGreater(report["raw_tokens"], 0)
+        json.dumps(report)  # must be serializable
+
     def test_ansi_stripped_and_dedup(self):
         out = trim.squeeze_text("\x1b[31mERROR boom\x1b[0m\n" * 5, "generic")
         self.assertNotIn("\x1b", out)
@@ -74,6 +119,46 @@ class Gate(unittest.TestCase):
         self.assertIn("magic-ui-lib", joined)
         self.assertNotIn("requests", joined)
 
+    def test_declared_deps_no_comment_or_field_pollution(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "pyproject.toml").write_text(
+                '[project]\nname = "demo"\ndescription = "no phantompkg"\n'
+                'dependencies = ["requests>=2"]\n')
+            (root / "requirements.txt").write_text("# never use ghostpkg\nflask==3\n")
+            (root / "package.json").write_text("{broken json")
+            py_deps, js_deps = trim.declared_deps(root)
+            self.assertIn("requests", py_deps)
+            self.assertIn("flask", py_deps)
+            self.assertNotIn("phantompkg", py_deps)
+            self.assertNotIn("ghostpkg", py_deps)
+            self.assertEqual(js_deps, set())  # broken manifest: no crash
+
+    def test_gate_root_relative_and_node_builtins(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "src").mkdir()
+            (root / "src" / "app.ts").write_text(
+                "import fs from 'node:fs'\nimport {x} from './util.js'\n"
+                "export {y} from './util'\nconst z = import('./util')\n")
+            (root / "src" / "util.ts").write_text("export const x = 1\n")
+            (root / "src" / "main.py").write_text("import helper\n\ndef main():\n    pass\n")
+            (root / "src" / "helper.py").write_text("X = 1\n")
+            r = trim.gate_check(root, [Path("src/app.ts"), Path("src/main.py")],
+                                ["src/main.py:main"])
+            self.assertTrue(r["ok"], r["problems"])
+
+    def test_gate_skips_venv_and_src_layout(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / ".venv" / "lib").mkdir(parents=True)
+            (root / ".venv" / "lib" / "junk.py").write_text("import ghostpkg\n")
+            (root / "src" / "mypkg").mkdir(parents=True)
+            (root / "src" / "mypkg" / "__init__.py").write_text("")
+            (root / "app.py").write_text("import mypkg\n")
+            r = trim.gate_check(root, [root], [])
+            self.assertTrue(r["ok"], r["problems"])
+
     def test_missing_path_and_symbol(self):
         r = trim.gate_check(FIX / "project", [FIX / "project" / "nope.py"],
                             [f"{FIX / 'project' / 'app.py'}:main",
@@ -81,6 +166,26 @@ class Gate(unittest.TestCase):
         self.assertFalse(r["ok"])
         self.assertTrue(any("missing path" in p for p in r["problems"]))
         self.assertTrue(any("ghost" in p for p in r["problems"]))
+
+
+class StandaloneSkills(unittest.TestCase):
+    def test_skill_kernel_copies_in_sync(self):
+        repo = Path(__file__).resolve().parents[1]
+        kernel = (repo / "scripts" / "trim.py").read_bytes()
+        for skill in ("context-diet", "log-squeeze", "fact-gate"):
+            copy = repo / "skills" / skill / "scripts" / "trim.py"
+            self.assertTrue(copy.exists(), f"{skill} missing standalone kernel")
+            self.assertEqual(copy.read_bytes(), kernel, f"{skill} kernel drifted")
+            self.assertIn("<skill-dir>/scripts/trim.py",
+                          (repo / "skills" / skill / "SKILL.md").read_text())
+
+    def test_standalone_copy_runs(self):
+        repo = Path(__file__).resolve().parents[1]
+        copy = repo / "skills" / "log-squeeze" / "scripts" / "trim.py"
+        proc = subprocess.run([sys.executable, str(copy), "squeeze", "--json"],
+                              input="ERROR boom\n", capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(json.loads(proc.stdout)["kind"], "generic")
 
 
 if __name__ == "__main__":
