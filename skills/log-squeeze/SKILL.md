@@ -37,13 +37,13 @@ python3 <skill-dir>/scripts/trim.py squeeze --json -- pytest -q
 
 ## Rules
 
-- Never hide a failure to save tokens; failures always survive.
+- Never hide a failure to save tokens; failures and summaries are kept first (over --max-lines, middle lines are omitted with a count).
 - Never claim tests passed without the summary line and exit code.
-- Deduplicated repeats are counted, not silently dropped.
+- Lines repeated more than twice are deduplicated and counted (top 10 listed).
 
 ## Reading the output
 
-- Failures, summaries and the exit code survive; passing noise does not.
+- Failures, summaries and the exit code are kept first; passing noise is dropped.
 - `--json` adds kind, line/token counts and exit_code. It does not
   restore dropped lines; re-run one failing test bare for full context.
 
