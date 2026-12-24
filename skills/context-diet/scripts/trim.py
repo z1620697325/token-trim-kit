@@ -17,7 +17,7 @@ import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]|\x1b\][^\x07]*\x07")
 
 
@@ -30,7 +30,10 @@ def estimate_tokens(text: str) -> int:
 
 # ---------------------------------------------------------------- diet
 DIET_NAMES = {"AGENTS.md", "CLAUDE.md", "SKILL.md", ".cursorrules", "GEMINI.md"}
-SKIP_PARTS = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", ".tox", ".mypy_cache"}
+SKIP_PARTS = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist",
+              "build", ".tox", ".mypy_cache", "target", ".next", ".nuxt",
+              ".output", "out", ".turbo", ".cache", ".pytest_cache",
+              ".ruff_cache"}
 
 
 def parse_frontmatter(text: str) -> dict:
@@ -125,9 +128,13 @@ def cmd_diet(args) -> int:
     except FileNotFoundError as exc:
         print(f"diet: {exc}", file=sys.stderr)
         return 2
+    budget = getattr(args, "max_tokens", None)
+    over = budget is not None and report["total_tokens"] > budget
+    if budget is not None:
+        report["budget"] = {"max_tokens": budget, "over_budget": over}
     if args.json:
         print(json.dumps(report, indent=2, ensure_ascii=False))
-        return 0
+        return 1 if over else 0
     print(f"Always-on instruction bill: ~{report['total_tokens']} tokens "
           f"({len(report['files'])} files, descriptions ~{report['resident_description_tokens']} resident)")
     for f in report["files"]:
@@ -140,16 +147,25 @@ def cmd_diet(args) -> int:
     print("Suggestions:")
     for t in report["tips"]:
         print(f"  - {t}")
+    if over:
+        print(f"diet: OVER BUDGET ~{report['total_tokens']} > {budget} tokens")
+        return 1
+    if budget is not None:
+        print(f"diet: within budget (~{report['total_tokens']} <= {budget} tokens)")
     return 0
 
 
 # ---------------------------------------------------------------- squeeze
+# Scoped case-insensitive groups only: flag negation needs Python 3.11+, and
+# this kit promises 3.10+. WARN/WARNING and "N passed" stats stay
+# case-sensitive so lowercase warning chatter does not crowd out failures.
 KEEP = re.compile(
-    r"(FAILED|ERROR|Error|error:|FAIL|✕|×|AssertionError|assert |Traceback|"
-    r"^\s*E\s|(?-i:WARN|WARNING)|compiled|(?-i:(?<!\w)\d+ (?:passed|failed|skipped))|tests? (ran|passed|failed)|"
+    r"(?i:FAILED|ERROR|Error|error:|FAIL|✕|×|AssertionError|assert |Traceback|"
+    r"^\s*E\s)|WARN|WARNING|(?i:compiled)|(?<!\w)\d+ (?:passed|failed|skipped)|"
+    r"(?i:tests? (ran|passed|failed)|"
     r"Test Suites:|Tests:|Snapshots:|BUILD|✖|not ok|panic|Exception|"
     r"npm ERR!|^\s*●\s|Expected:|Received:|^\s*File \"|--- FAIL|^FAIL\s|error\[|"
-    r"test result: FAILED|^\s*✗)", re.I)
+    r"test result: FAILED|^\s*✗)")
 NOISE = re.compile(
     r"(^\s*$|^\.+$|^\s*\d+%\||Downloading|Collecting |Requirement already|"
     r"^\s*PASS\s|^\s*✓|^\s*√|node_modules/|\(node:\d+\)|DeprecationWarning|"
@@ -295,11 +311,13 @@ JS_IMPORT = re.compile(
     r"""(?:from\s+|require\(\s*|import\s*\(\s*|import\s+)['"]([^'"]+)['"]""")
 NODE_BUILTINS = {
     "assert", "async_hooks", "buffer", "child_process", "cluster", "console",
+    "constants", "diagnostics_channel",
     "crypto", "dgram", "dns", "domain", "events", "fs", "http", "http2",
     "https", "inspector", "module", "net", "os", "path", "perf_hooks",
     "process", "punycode", "querystring", "readline", "repl", "stream",
-    "string_decoder", "sys", "timers", "tls", "trace_events", "tty", "url",
-    "util", "v8", "vm", "wasi", "worker_threads", "zlib",
+    "sea", "sqlite", "string_decoder", "sys", "test", "timers", "tls",
+    "trace_events", "tty", "url", "util", "v8", "vm", "wasi",
+    "worker_threads", "zlib",
 }
 JS_SUFFIXES = (".js", ".ts", ".tsx", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".json")
 
@@ -517,6 +535,8 @@ def main(argv=None) -> int:
     p = sub.add_parser("diet", help="audit always-on instruction files")
     p.add_argument("path", nargs="?", default=".")
     p.add_argument("--json", action="store_true")
+    p.add_argument("--max-tokens", type=int, default=None,
+                   help="exit 1 when the always-on instruction bill exceeds N tokens")
     p.set_defaults(func=cmd_diet)
 
     p = sub.add_parser("squeeze", help="compress noisy output; exit code preserved")
