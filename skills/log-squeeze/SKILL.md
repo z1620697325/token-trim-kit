@@ -1,6 +1,6 @@
 ---
 name: log-squeeze
-description: Compress noisy test/build/diff output before reading it, keeping failures, summaries and the real exit code.
+description: Compress noisy test/build/diff output (pytest/jest/go/cargo) before reading it, keeping failures, summaries and the real exit code.
 ---
 
 # log-squeeze — squeeze during
@@ -10,7 +10,7 @@ Zero deps. Local only. Python 3.10+.
 
 ## When to use
 
-- Running pytest, jest, vitest, npm/pnpm build, or git diff
+- Running pytest, jest, vitest, go test, cargo test, npm/pnpm build, or git diff
 - A command is about to dump hundreds of passing lines into context
 - Re-running a failing suite and only needing what changed
 - Reading a log file someone pasted or CI produced
