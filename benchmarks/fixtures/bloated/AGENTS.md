@@ -1,0 +1,61 @@
+# Project rules
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Extra guidance number 0 about keeping changes small, reviewed, and reversible at all times.
+- Extra guidance number 1 about keeping changes small, reviewed, and reversible at all times.
+- Extra guidance number 2 about keeping changes small, reviewed, and reversible at all times.
+- Extra guidance number 3 about keeping changes small, reviewed, and reversible at all times.
+- Extra guidance number 4 about keeping changes small, reviewed, and reversible at all times.
+- Extra guidance number 5 about keeping changes small, reviewed, and reversible at all times.
+- Extra guidance number 6 about keeping changes small, reviewed, and reversible at all times.
+- Extra guidance number 7 about keeping changes small, reviewed, and reversible at all times.
+- Extra guidance number 8 about keeping changes small, reviewed, and reversible at all times.
+- Extra guidance number 9 about keeping changes small, reviewed, and reversible at all times.
+- Extra guidance number 10 about keeping changes small, reviewed, and reversible at all times.
+- Extra guidance number 11 about keeping changes small, reviewed, and reversible at all times.
+- Extra guidance number 12 about keeping changes small, reviewed, and reversible at all times.
+- Extra guidance number 13 about keeping changes small, reviewed, and reversible at all times.
+- Extra guidance number 14 about keeping changes small, reviewed, and reversible at all times.
+- Extra guidance number 15 about keeping changes small, reviewed, and reversible at all times.
+- Extra guidance number 16 about keeping changes small, reviewed, and reversible at all times.
+- Extra guidance number 17 about keeping changes small, reviewed, and reversible at all times.
+- Extra guidance number 18 about keeping changes small, reviewed, and reversible at all times.
+- Extra guidance number 19 about keeping changes small, reviewed, and reversible at all times.
+- Extra guidance number 20 about keeping changes small, reviewed, and reversible at all times.
+- Extra guidance number 21 about keeping changes small, reviewed, and reversible at all times.
+- Extra guidance number 22 about keeping changes small, reviewed, and reversible at all times.
+- Extra guidance number 23 about keeping changes small, reviewed, and reversible at all times.
+- Extra guidance number 24 about keeping changes small, reviewed, and reversible at all times.
+- Extra guidance number 25 about keeping changes small, reviewed, and reversible at all times.
+- Extra guidance number 26 about keeping changes small, reviewed, and reversible at all times.
+- Extra guidance number 27 about keeping changes small, reviewed, and reversible at all times.
+- Extra guidance number 28 about keeping changes small, reviewed, and reversible at all times.
+- Extra guidance number 29 about keeping changes small, reviewed, and reversible at all times.

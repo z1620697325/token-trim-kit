@@ -1,0 +1,21 @@
+# Claude rules
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
+- Always run the full test suite and read every failing line carefully before changing any code at all.
