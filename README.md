@@ -19,13 +19,13 @@ Self-audit, same tool on this repo's own skills:
 
 ```
 $ python3 scripts/trim.py diet skills
-Always-on instruction bill: ~1245 tokens (3 files, descriptions ~87 resident)
+Always-on instruction bill: ~1325 tokens (3 files, descriptions ~87 resident)
 Suggestions:
   - No bloat found: files are small, descriptions short, no repeated rules.
 ```
 
 Resident cost of the whole suite: **~87 tokens** of descriptions (< 200).
-Each `SKILL.md` is 60-61 lines. Zero dependencies, local only, no model calls.
+Each `SKILL.md` is under 65 lines. Zero dependencies, local only, no model calls.
 
 ## The three skills
 
@@ -36,7 +36,10 @@ Each `SKILL.md` is 60-61 lines. Zero dependencies, local only, no model calls.
 | After | [`fact-gate`](skills/fact-gate/SKILL.md) | Invented packages, missing files, unproven "done" claims |
 
 Install one, or all three. Each triggers on its own; none drags the
-others into context.
+others into context. Every skill folder carries its own copy of the
+kernel (`scripts/trim.py` inside the skill), so copying a single
+skill directory anywhere still works; the copies are kept identical
+to the root kernel by a test.
 
 ## Quick start
 
@@ -44,6 +47,7 @@ others into context.
 python3 scripts/trim.py diet .                      # instruction bill
 python3 scripts/trim.py squeeze -- pytest -q        # failures only, exit code kept
 python3 scripts/trim.py squeeze -- git diff         # diff as a summary
+python3 scripts/trim.py squeeze --json -- pytest -q # structured counts + lines
 python3 scripts/trim.py gate .                      # imports/paths/symbols real?
 python3 scripts/trim.py gate . --symbol src/app.py:main
 ```
