@@ -13,6 +13,12 @@ tokens for bloated instructions, noisy logs, and hallucinated packages.
 | `context-diet` on bloated instructions | ~2,557 tokens always-on | ranked bill + 1 repeated rule found | know the bill before you type |
 | `fact-gate` on a project with 2 invented packages | "looks done" | exit 2, both named | `totally_made_up_lib`, `magic-ui-lib` caught |
 
+Token counts use the kit's own documented heuristic (~4 ASCII
+chars/token, ~1 token per CJK char), not a model tokenizer, and the
+fixtures are synthetic. `run_bench.py` asserts the claims above -
+both failures kept, >=90% reduction, 1 repeated rule, both invented
+packages caught - and exits 1 if any stops holding.
+
 Reproduce: `python3 benchmarks/run_bench.py`
 
 Self-audit, same tool on this repo's own skills:
@@ -24,7 +30,9 @@ Suggestions:
   - No bloat found: files are small, descriptions short, no repeated rules.
 ```
 
-Resident cost of the whole suite: **~93 tokens** of descriptions (< 200).
+Resident cost of the whole suite: **~93 tokens** of descriptions (< 200) -
+that is the always-on part; the ~1406 total is the full SKILL.md bodies,
+loaded only when a skill triggers.
 Each `SKILL.md` is under 65 lines. Zero dependencies, local only, no model calls.
 
 ## The three skills

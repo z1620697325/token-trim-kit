@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.2.3
+- gate: Python 3.10 pyproject fallback rewritten as a TOML subset
+  state machine (no tomllib on 3.10). It now reads the same four
+  sources as the tomllib branch - [project] dependencies,
+  optional-dependencies, dependency-groups, poetry dependencies,
+  including inline-table forms - and comments, extras brackets
+  (requests[socks]) and quoted markers no longer truncate or
+  pollute the declared set. Parity with tomllib is unit-tested.
+- CI: GitHub Actions matrix on Python 3.10/3.12/3.13 running the
+  unit tests, the skill-kernel copy diff and the benchmark
+- benchmark: run_bench.py now asserts the README claims (both
+  failures kept, >=90% reduction, 1 repeated rule, both invented
+  packages caught, resident < 200) and exits 1 if one breaks;
+  README states the estimate heuristic and synthetic fixtures
+  next to the numbers, and what 93 resident vs 1406 total means
+
 ## 0.2.2
 - diet/gate: prune heavy directories with os.walk instead of walking the
   whole tree with rglob and filtering afterwards; skip list gains
