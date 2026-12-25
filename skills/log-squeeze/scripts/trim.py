@@ -18,7 +18,7 @@ import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
-VERSION = "0.2.2"
+VERSION = "0.2.3"
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]|\x1b\][^\x07]*\x07")
 
 
@@ -379,15 +379,177 @@ def _deps_from_package_json(pkg: Path, js_deps: set[str], depth: int = 0) -> Non
                 _deps_from_package_json(child, js_deps, depth=1)
 
 
+def _scan_toml_tokens(text: str) -> list:
+    """Minimal TOML tokenizer for the Python 3.10 fallback: strings (all
+    four forms), # comments, []{}.,= punctuation and bare keys. Anything
+    else (numbers, dates, operators) is skipped - dependency names only
+    ever live in strings or bare keys."""
+    tokens, i, n = [], 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch in " \t\r":
+            i += 1
+        elif ch == "#":
+            nl = text.find("\n", i)
+            i = n if nl < 0 else nl
+        elif ch == "\n":
+            tokens.append(("NL", "\n"))
+            i += 1
+        elif ch in "[]{},=.":
+            tokens.append((ch, ch))
+            i += 1
+        elif text[i:i + 3] in ('"""', "'''"):
+            q = text[i:i + 3]
+            i += 3
+            buf = []
+            while i < n and text[i:i + 3] != q:
+                if q == '"""' and text[i] == "\\" and i + 1 < n:
+                    buf.append(text[i + 1])
+                    i += 2
+                else:
+                    buf.append(text[i])
+                    i += 1
+            if i < n:  # unterminated string: drop it, do not pollute deps
+                i += 3
+                tokens.append(("STR", "".join(buf)))
+        elif ch in ('"', "'"):
+            q = ch
+            i += 1
+            buf = []
+            while i < n and text[i] not in (q, "\n"):
+                if q == '"' and text[i] == "\\" and i + 1 < n:
+                    buf.append(text[i + 1])
+                    i += 2
+                else:
+                    buf.append(text[i])
+                    i += 1
+            if i < n and text[i] == q:
+                i += 1
+                tokens.append(("STR", "".join(buf)))
+        elif ch.isalnum() or ch in "_-":
+            j = i
+            while j < n and (text[j].isalnum() or text[j] in "_-"):
+                j += 1
+            tokens.append(("BARE", text[i:j]))
+            i = j
+        else:
+            i += 1
+    return tokens
+
+
+def _deps_from_pyproject_fallback(text: str, py_deps: set[str]) -> None:
+    """Python 3.10 (no tomllib): section state machine over TOML tokens,
+    reading exactly the four dependency sources the tomllib branch reads:
+    [project] dependencies, [project.optional-dependencies] groups,
+    [dependency-groups] groups and [tool.poetry.dependencies] keys.
+    Comments, extras brackets (requests[socks]) and quoted markers
+    (python_version < '3.11') cannot truncate or pollute the result."""
+    toks = _scan_toml_tokens(text)
+    i, n, section = 0, len(toks), ""
+
+    def skip_value(i):
+        depth = 0
+        while i < n and (depth > 0 or toks[i][0] != "NL"):
+            if toks[i][0] in ("[", "{"):
+                depth += 1
+            elif toks[i][0] in ("]", "}"):
+                depth = max(0, depth - 1)
+            i += 1
+        return i
+
+    def collect_array(i):
+        # toks[i] == "[": dep specs are the strings at depth 1; nested
+        # tables like {include-group = "dev"} sit deeper and are skipped
+        depth, i = 1, i + 1
+        while i < n and depth > 0:
+            kind, val = toks[i]
+            if kind in ("[", "{"):
+                depth += 1
+            elif kind in ("]", "}"):
+                depth -= 1
+            elif depth == 1 and kind == "STR" and (name := _py_dep_name(val)):
+                py_deps.add(name)
+            i += 1
+        return i
+
+    while i < n:
+        kind, val = toks[i]
+        if kind == "NL":
+            i += 1
+            continue
+        if kind == "[":  # [section] header; [[array-of-tables]] reads nothing
+            if i + 1 < n and toks[i + 1][0] == "[":
+                section = ""
+                i = skip_value(i)
+                continue
+            i += 1
+            parts = []
+            while i < n and toks[i][0] not in ("]", "NL"):
+                if toks[i][0] in ("BARE", "STR"):
+                    parts.append(toks[i][1])
+                i += 1
+            section = ".".join(parts)
+            i = skip_value(i)
+            continue
+        if kind in ("BARE", "STR"):
+            parts = [val]
+            i += 1
+            while i + 1 < n and toks[i][0] == "." and toks[i + 1][0] in ("BARE", "STR"):
+                parts.append(toks[i + 1][1])
+                i += 2
+            if i >= n or toks[i][0] != "=":
+                i = skip_value(i)
+                continue
+            i += 1  # skip '='
+            if section == "tool.poetry.dependencies" and len(parts) == 1:
+                if parts[0].lower() != "python":
+                    py_deps.add(parts[0].lower().replace("_", "-"))
+                i = skip_value(i)
+            elif (section in ("project.optional-dependencies", "dependency-groups")
+                    or (section == "project" and parts == ["dependencies"])):
+                i = collect_array(i) if i < n and toks[i][0] == "[" else skip_value(i)
+            elif section == "project" and parts == ["optional-dependencies"] \
+                    and i < n and toks[i][0] == "{":
+                # inline form: optional-dependencies = {dev = ["pytest"]}
+                stack, i = ["{"], i + 1
+                while i < n and stack:
+                    k2, v2 = toks[i]
+                    if k2 in ("[", "{"):
+                        stack.append(k2)
+                    elif k2 in ("]", "}"):
+                        stack.pop()
+                    elif stack == ["{", "["] and k2 == "STR" \
+                            and (name := _py_dep_name(v2)):
+                        py_deps.add(name)
+                    i += 1
+            elif (parts == ["tool", "poetry", "dependencies"]
+                    or (section == "tool.poetry" and parts == ["dependencies"])) \
+                    and i < n and toks[i][0] == "{":
+                # inline form: dependencies = {requests = "^2.31"}
+                depth, i = 1, i + 1
+                while i < n and depth > 0:
+                    k2, v2 = toks[i]
+                    if k2 in ("[", "{"):
+                        depth += 1
+                    elif k2 in ("]", "}"):
+                        depth -= 1
+                    elif depth == 1 and k2 in ("BARE", "STR") \
+                            and i + 1 < n and toks[i + 1][0] == "=" \
+                            and v2.lower() != "python":
+                        py_deps.add(v2.lower().replace("_", "-"))
+                    i += 1
+            else:
+                i = skip_value(i)
+            continue
+        i += 1
+
+
 def _deps_from_pyproject(f: Path, py_deps: set[str]) -> None:
     text = f.read_text(encoding="utf-8", errors="replace")
     try:
         import tomllib
-    except ModuleNotFoundError:  # Python 3.10: only scan dependency arrays
-        for arr in re.findall(r"dependencies\s*=\s*\[(.*?)\]", text, re.S):
-            for spec in re.findall(r"""['"]([^'"]+)['"]""", arr):
-                if name := _py_dep_name(spec):
-                    py_deps.add(name)
+    except ModuleNotFoundError:  # Python 3.10: TOML subset state machine
+        _deps_from_pyproject_fallback(text, py_deps)
         return
     try:
         data = tomllib.loads(text)
