@@ -4,6 +4,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import trim  # noqa: E402
@@ -229,6 +230,69 @@ class Gate(unittest.TestCase):
         self.assertTrue(any("missing path" in p for p in r["problems"]))
         self.assertTrue(any("ghost" in p for p in r["problems"]))
 
+
+SAMPLE_PYPROJECT = """
+# dependencies = ["bogus-from-comment"]
+[project]
+name = "demo"
+description = "deps [not] real # neither"
+dependencies = [
+  "requests[socks]>=2.0", # [bracket] don't break
+  "tomli>=2.0; python_version < '3.11'",
+  'pydantic_core>=2.0',
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff"]
+
+[dependency-groups]
+test = ["coverage>=7", {include-group = "dev"}]
+
+[tool.poetry.dependencies]
+python = "^3.10"
+httpx = {version = "^0.25", extras = ["http2"]}
+
+[tool.other]
+dependencies = ["should-not-read"]
+"""
+
+
+class PyprojectFallback(unittest.TestCase):
+    """Python 3.10 has no tomllib; the fallback must read the same four
+    dependency sources without comment/extras/marker truncation."""
+
+    def _deps(self, text, fallback):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "pyproject.toml"
+            f.write_text(text, encoding="utf-8")
+            got = set()
+            if fallback:
+                with mock.patch.dict(sys.modules, {"tomllib": None}):
+                    trim._deps_from_pyproject(f, got)
+            else:
+                trim._deps_from_pyproject(f, got)
+            return got
+
+    def test_fallback_reads_all_four_sources(self):
+        expected = {"requests", "tomli", "pydantic-core", "pytest",
+                    "ruff", "coverage", "httpx"}
+        self.assertEqual(self._deps(SAMPLE_PYPROJECT, fallback=True), expected)
+
+    def test_fallback_inline_tables(self):
+        text = ('[project]\nname = "demo"\n'
+                'optional-dependencies = {dev = ["pytest>=8"]}\n'
+                '[tool.poetry]\n'
+                'dependencies = {python = "^3.10", flask = "^3.0"}\n')
+        self.assertEqual(self._deps(text, fallback=True), {"pytest", "flask"})
+
+    @unittest.skipIf(sys.version_info < (3, 11), "parity needs stdlib tomllib")
+    def test_fallback_parity_with_tomllib(self):
+        self.assertEqual(self._deps(SAMPLE_PYPROJECT, fallback=True),
+                         self._deps(SAMPLE_PYPROJECT, fallback=False))
+
+    def test_fallback_unclosed_array_does_not_crash(self):
+        got = self._deps('[project]\ndependencies = ["requests', fallback=True)
+        self.assertEqual(got, set())
 
 class StandaloneSkills(unittest.TestCase):
     def test_skill_kernel_copies_in_sync(self):
