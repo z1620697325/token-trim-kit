@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
-"""Reproduce the README numbers from the bundled fixtures."""
+"""Reproduce the README numbers from the bundled fixtures.
+
+Exits 1 if a headline claim stops holding: both pytest
+failures kept, >=90% squeeze reduction, 1 repeated diet
+rule, both invented packages caught, resident < 200.
+"""
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -15,7 +21,7 @@ def main() -> int:
     diet = trim.diet_scan(FIX / "bloated")
     own = trim.diet_scan(ROOT / "skills")
 
-    log = (FIX / "pytest-noisy.log").read_text()
+    log = (FIX / "pytest-noisy.log").read_text(encoding="utf-8")
     squeezed = trim.squeeze_text(log, "pytest")
     before, after = trim.estimate_tokens(log), trim.estimate_tokens(squeezed)
 
@@ -32,7 +38,24 @@ def main() -> int:
         "gate_problems_found": gate["problems"],
     }
     print(json.dumps(result, indent=2, ensure_ascii=False))
-    return 0
+
+    failures = re.findall(r"^FAILED (\S+)", log, re.M)
+    problems = []
+    if len(failures) != 2 or not all(name in squeezed for name in failures):
+        problems.append(f"squeeze lost a failure: {failures}")
+    if result["squeeze_reduction_pct"] < 90:
+        problems.append(f"squeeze reduction {result['squeeze_reduction_pct']}% < 90%")
+    if len(diet["duplicates"]) != 1:
+        problems.append(f"diet duplicates {len(diet['duplicates'])} != 1")
+    if own["resident_description_tokens"] >= 200:
+        problems.append("own skills resident descriptions >= 200 tokens")
+    gate_text = " ".join(gate["problems"])
+    if len(gate["problems"]) != 2 or not all(
+            pkg in gate_text for pkg in ("totally_made_up_lib", "magic-ui-lib")):
+        problems.append(f"gate did not catch both invented packages: {gate['problems']}")
+    for problem in problems:
+        print(f"benchmark assertion failed: {problem}", file=sys.stderr)
+    return 1 if problems else 0
 
 
 if __name__ == "__main__":
