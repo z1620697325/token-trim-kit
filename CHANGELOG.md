@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.2.5
+- diet: duplicate-rule scan skips YAML frontmatter and fenced code
+  blocks, strips ordered-list/quote markers and trailing punctuation,
+  and ignores pure-decoration lines (shared install commands and
+  `====` separators no longer reported as repeated rules);
+  duplicates sort deterministically
+- diet: new `resident_tokens` in scan/`--json` (SKILL.md counts its
+  description only, AGENTS/CLAUDE/GEMINI/.cursorrules count in full);
+  existing keys unchanged
+- squeeze: a failed `git diff` keeps its `fatal:` line instead of
+  squeezing to an empty summary; `git diff` is detected before
+  filename/content substrings like `pytest`
+- gate: `--symbol` with a directory, empty path or empty name is a
+  clean problem (exit 2), not an IsADirectoryError traceback
+
+## 0.2.4
+- gate: relative targets/symbols always resolve under --root (no silent
+  cwd fallback that checked the wrong tree)
+- gate: optional imports - try/except ImportError (or broader) and
+  `if TYPE_CHECKING:` imports warn instead of failing; a hard import of
+  the same module anywhere still fails; warnings in text + --json,
+  `ok` depends on problems only. Common aliases (yaml->pyyaml,
+  cv2->opencv-python, PIL->pillow, sklearn->scikit-learn,
+  bs4->beautifulsoup4, dotenv->python-dotenv, dateutil->python-dateutil)
+  map to their distribution, which must still be declared
+- gate: requirements `-r` includes followed (cycle-safe), `#egg=name`
+  on VCS lines declares name (not "git"); package.json root name is
+  self-importable; workspace `!` negations and `**` globs no longer
+  scan node_modules; manifest lookup resolves symlinked paths
+- squeeze: unknown command exits 127 with a clean message (was a
+  traceback); --file plus a command is a usage error (exit 2);
+  --max-lines/--max-line-chars/--max-tokens reject negatives (exit 2);
+  a failing command whose output matches nothing now shows its last
+  15 lines instead of squeezing to silence (--max-lines 0 still keeps
+  nothing); subprocess/stdin decode as UTF-8 with replacement
+- diet: UTF-8 BOM before frontmatter parses; paths print with /
+- CI: least-privilege permissions; gate self-check on scripts+tests
+  (benchmark fixtures intentionally contain invented packages)
+- docs: README version, install mkdir/smoke test, diet --json and
+  gate --root examples, exit-code table, limits
+
 ## 0.2.3
 - gate: Python 3.10 pyproject fallback rewritten as a TOML subset
   state machine (no tomllib on 3.10). It now reads the same four

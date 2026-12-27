@@ -2,7 +2,7 @@
 
 **Trim before, squeeze during, verify after.**
 
-Three thin agent skills, one zero-dependency Python kernel. Stop paying
+Three thin agent skills, one zero-dependency Python kernel. (v0.2.5) Stop paying
 tokens for bloated instructions, noisy logs, and hallucinated packages.
 
 ## Measured on the bundled fixtures
@@ -51,18 +51,24 @@ to the root kernel by a test.
 
 ```bash
 git clone https://github.com/z1620697325/token-trim-kit
-cp -r token-trim-kit/skills/log-squeeze ~/.claude/skills/  # or your agent's skills dir
+SKILLS_DIR=~/.claude/skills   # or your agent's skills dir
+mkdir -p "$SKILLS_DIR"
+cp -r token-trim-kit/skills/log-squeeze "$SKILLS_DIR/"        # one skill
+cp -r token-trim-kit/skills/* "$SKILLS_DIR/"                  # or all three
+python3 "$SKILLS_DIR/log-squeeze/scripts/trim.py" --version   # smoke test
 ```
 
 ## Quick start
 
 ```bash
 python3 scripts/trim.py diet .                      # instruction bill
+python3 scripts/trim.py diet . --json               # structured bill
 python3 scripts/trim.py diet . --max-tokens 2000    # budget guard, exit 1 if over
 python3 scripts/trim.py squeeze -- pytest -q        # failures only, exit code kept
 python3 scripts/trim.py squeeze -- git diff         # diff as a summary
 python3 scripts/trim.py squeeze --json -- pytest -q # structured counts + lines
 python3 scripts/trim.py gate .                      # imports/paths/symbols real?
+python3 scripts/trim.py gate --root . src/app.py    # targets resolve under --root
 python3 scripts/trim.py gate scripts --symbol scripts/trim.py:main
 ```
 
@@ -72,7 +78,8 @@ python3 scripts/trim.py gate scripts --symbol scripts/trim.py:main
 |---|---|
 | `0` | OK: within budget / squeezed command passed / gate green |
 | `1` | `diet --max-tokens` budget exceeded |
-| `2` | `gate` found undeclared/missing imports, paths or symbols; also bad path/file arguments |
+| `2` | `gate` found undeclared/missing imports, paths or symbols; also bad path/file/flag arguments |
+| `127` | `squeeze` could not run the wrapped command (not found / not executable) |
 | other | `squeeze` preserves the wrapped command's exact exit code |
 
 Python 3.10+, standard library only. Token numbers are documented
@@ -93,6 +100,11 @@ docs/         research notes on prior art
 
 - Heuristics, not a tokenizer or a real dependency resolver.
 - `fact-gate` checks declaration and existence, not API correctness.
+  Optional imports (`try/except ImportError`, `TYPE_CHECKING`) warn
+  instead of failing; common import aliases (yaml->pyyaml, PIL->pillow,
+  ...) still need the distribution declared.
+- On Python 3.10 (no `tomllib`) pyproject parsing is a TOML-subset state
+  machine reading the same four dependency sources.
 - Nothing here edits your files or calls a model; you decide the cuts.
 
 MIT. See [docs/research.md](docs/research.md) for prior art and how this differs.
