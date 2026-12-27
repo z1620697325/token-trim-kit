@@ -18,7 +18,7 @@ import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
-VERSION = "0.2.3"
+VERSION = "0.2.5"
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]|\x1b\][^\x07]*\x07")
 
 
@@ -49,6 +49,7 @@ def _walk_files(root: Path):
 
 
 def parse_frontmatter(text: str) -> dict:
+    text = text.removeprefix("\ufeff")  # UTF-8 BOM from Windows editors
     if not text.startswith("---"):
         return {}
     end = text.find("\n---", 3)
@@ -87,6 +88,7 @@ def diet_scan(root: Path) -> dict:
                               if p.name in DIET_NAMES)
     line_owners: dict[str, set[str]] = defaultdict(set)
     seen_real: set[Path] = set()
+    resident_total = 0
     for p in candidates:
         real = p.resolve()  # AGENTS.md -> CLAUDE.md symlinks count once
         if real in seen_real:
@@ -94,25 +96,46 @@ def diet_scan(root: Path) -> dict:
         seen_real.add(real)
         text = p.read_text(encoding="utf-8", errors="replace")
         fm = parse_frontmatter(text)
-        rel = str(p.relative_to(root)) if root.is_dir() else p.name
+        rel = p.relative_to(root).as_posix() if root.is_dir() else p.name
+        desc_tokens = estimate_tokens(fm.get("description", ""))
+        file_tokens = estimate_tokens(text)
         files.append({
             "path": rel,
             "name": fm.get("name", ""),
-            "description_tokens": estimate_tokens(fm.get("description", "")),
+            "description_tokens": desc_tokens,
             "lines": text.count("\n") + (1 if text else 0),
             "chars": len(text),
-            "tokens": estimate_tokens(text),
+            "tokens": file_tokens,
         })
-        for raw in text.splitlines():
-            norm = re.sub(r"\s+", " ", raw.strip().lstrip("-*# ").lower())
-            if len(norm) >= 40:  # only substantive rules count as duplicates
+        # SKILL.md bodies load on demand; only the description is resident.
+        # AGENTS/CLAUDE/GEMINI/.cursorrules are always-on in full.
+        resident_total += desc_tokens if p.name == "SKILL.md" else file_tokens
+        body = text.splitlines()
+        if body and body[0].removeprefix("\ufeff").strip() == "---":
+            for i in range(1, len(body)):  # skip YAML frontmatter
+                if body[i].strip() in ("---", "..."):
+                    body = body[i + 1:]
+                    break
+        fence = None
+        for raw in body:
+            stripped = raw.lstrip()
+            if stripped.startswith(("```", "~~~")):
+                marker = stripped[:3]
+                fence = None if fence == marker else (fence or marker)
+                continue
+            if fence:  # shared install commands are not repeated rules
+                continue
+            norm = raw.strip().lower()
+            norm = re.sub(r"^(?:[-*+#>]|\d+[.)])\s+", "", norm)
+            norm = re.sub(r"\s+", " ", norm).strip().rstrip(".;:。；")
+            if len(norm) >= 40 and re.search(r"[0-9a-z\u4e00-\u9fff\u3040-\u30ff]", norm):
                 line_owners[norm].add(rel)
     files.sort(key=lambda f: -f["tokens"])
     duplicates = [
         {"rule": rule[:120], "files": sorted(owners)}
         for rule, owners in line_owners.items() if len(owners) > 1
     ]
-    duplicates.sort(key=lambda d: -len(d["files"]))
+    duplicates.sort(key=lambda d: (-len(d["files"]), d["rule"]))
     total = sum(f["tokens"] for f in files)
     resident = sum(f["description_tokens"] for f in files)
     tips = []
@@ -128,7 +151,7 @@ def diet_scan(root: Path) -> dict:
     elif not tips:
         tips.append("No bloat found: files are small, descriptions short, no repeated rules.")
     return {"files": files, "total_tokens": total, "resident_description_tokens": resident,
-            "duplicates": duplicates, "tips": tips}
+            "resident_tokens": resident_total, "duplicates": duplicates, "tips": tips}
 
 
 def cmd_diet(args) -> int:
@@ -238,7 +261,7 @@ def squeeze_report(text: str, kind: str = "generic", max_lines: int = 60,
     else:
         out = list(kept)
     if repeated:
-        out.append("Repeated lines (deduplicated):")
+        out.append("Repeated lines (deduplicated, first 10 shown in order of appearance):")
         out.extend(repeated[:10])
     return {"kind": kind, "raw_lines": len(raw_lines), "kept_lines": len(out),
             "omitted_lines": omitted, "truncated_lines": truncated,
@@ -291,6 +314,8 @@ def detect_kind(command: list[str], text: str) -> str:
     joined = " ".join(command)
     if re.search(r"(?:^|\s)go\s+test\b", joined):  # not "cargo test"
         return "go"
+    if joined.startswith("git diff") or text.startswith("diff --git"):
+        return "git"  # before filename/content substrings like "pytest"
     for name in ("pytest", "jest", "vitest", "npm", "pnpm", "yarn", "cargo"):
         if name in joined:
             return "npm" if name in ("npm", "pnpm", "yarn") else name
@@ -298,8 +323,6 @@ def detect_kind(command: list[str], text: str) -> str:
         return "go"
     if "test result:" in text or "panicked at" in text:
         return "cargo"
-    if joined.startswith("git diff") or text.startswith("diff --git"):
-        return "git"
     if "test session starts" in text or "short test summary" in text:
         return "pytest"
     if "Test Suites:" in text:
@@ -307,9 +330,46 @@ def detect_kind(command: list[str], text: str) -> str:
     return "generic"
 
 
+def _squeeze_report_with_fallback(text, kind, max_lines, max_line_chars, code):
+    """A failing command must never squeeze to silence: when nothing was
+    kept (and the user did not ask for 0 lines), show the tail instead."""
+    report = squeeze_report(text, kind, max_lines, max_line_chars)
+    if code != 0 and kind == "git" and max_lines > 0:
+        # A failed git diff (bad ref) has no diff to summarize; never
+        # swallow its fatal: line behind an empty summary.
+        tail = [clip_line(line.rstrip(), max_line_chars)
+                for line in ANSI.sub("", text).splitlines()
+                if line.strip() and not line.startswith(
+                    ("diff --git", "@@", "+", "-", "index ", "---", "+++"))]
+        tail = [line for line in tail[-15:] if line not in report["lines"]]
+        if tail:
+            report["lines"] = report["lines"] + tail
+            report["kept_lines"] = len(report["lines"])
+            report["kept_tokens"] = estimate_tokens("\n".join(report["lines"]))
+    if code != 0 and kind != "git" and max_lines > 0 and not report["lines"]:
+        tail = [clip_line(line.rstrip(), max_line_chars)
+                for line in ANSI.sub("", text).splitlines() if line.strip()]
+        if tail:
+            tail = tail[-15:]
+            report["lines"] = (["[no failure lines matched; showing last "
+                                f"{len(tail)} line(s)]"] + tail)
+            report["kept_lines"] = len(report["lines"])
+            report["kept_tokens"] = estimate_tokens("\n".join(report["lines"]))
+    return report
+
+
 def cmd_squeeze(args) -> int:
+    if args.file and args.command:
+        print("squeeze: --file and a command are mutually exclusive", file=sys.stderr)
+        return 2
     if args.command:
-        proc = subprocess.run(args.command, capture_output=True, text=True)
+        try:
+            proc = subprocess.run(args.command, capture_output=True, text=True,
+                                  encoding="utf-8", errors="replace")
+        except OSError as exc:  # command not found / not executable
+            print(f"squeeze: cannot run {args.command[0]!r}: {exc.strerror or exc}",
+                  file=sys.stderr)
+            return 127
         text, code = proc.stdout + proc.stderr, proc.returncode
         kind = args.kind or detect_kind(args.command, text)
     elif args.file:
@@ -319,14 +379,21 @@ def cmd_squeeze(args) -> int:
         text, code = Path(args.file).read_text(encoding="utf-8", errors="replace"), 0
         kind = args.kind or detect_kind([], text)
     else:
-        text, code = sys.stdin.read(), 0
+        buffer = getattr(sys.stdin, "buffer", None)
+        text = (buffer.read().decode("utf-8", "replace") if buffer is not None
+                else sys.stdin.read())
+        code = 0
         kind = args.kind or detect_kind([], text)
+    report = _squeeze_report_with_fallback(text, kind, args.max_lines,
+                                           args.max_line_chars, code)
     if args.json:
-        report = squeeze_report(text, kind, args.max_lines, args.max_line_chars)
         report["exit_code"] = code
         print(json.dumps(report, indent=2, ensure_ascii=False))
+    elif kind == "git":
+        print("\n".join(report["lines"]))
     else:
-        print(squeeze_text(text, kind, args.max_lines, args.max_line_chars))
+        print("\n".join([f"[squeezed {report['raw_lines']} -> "
+                          f"{len(report['lines'])} lines]"] + report["lines"]))
     return code  # never hide the real exit code
 
 
@@ -359,8 +426,9 @@ def _deps_from_package_json(pkg: Path, js_deps: set[str], depth: int = 0) -> Non
         return  # a broken manifest must not crash the gate
     if not isinstance(data, dict):
         return
-    if depth > 0 and isinstance(data.get("name"), str):
-        js_deps.add(data["name"])  # workspace sibling packages are importable
+    if isinstance(data.get("name"), str):
+        # root package self-reference and workspace siblings are importable
+        js_deps.add(data["name"])
     for key in ("dependencies", "devDependencies", "peerDependencies",
                 "optionalDependencies", "bundledDependencies"):
         value = data.get(key)
@@ -373,8 +441,9 @@ def _deps_from_package_json(pkg: Path, js_deps: set[str], depth: int = 0) -> Non
         patterns = ws if isinstance(ws, list) else (
             ws.get("packages", []) if isinstance(ws, dict) else [])
         for pattern in patterns:
-            if not isinstance(pattern, str):
-                continue
+            if not isinstance(pattern, str) or pattern.startswith("!") \
+                    or "**" in pattern or "node_modules" in Path(pattern).parts:
+                continue  # negations / recursive globs would scan node_modules
             for child in sorted(pkg.parent.glob(pattern.rstrip("/") + "/package.json")):
                 _deps_from_package_json(child, js_deps, depth=1)
 
@@ -568,6 +637,35 @@ def _deps_from_pyproject(f: Path, py_deps: set[str]) -> None:
             py_deps.add(name)
 
 
+def _deps_from_requirements(f: Path, py_deps: set[str], seen: set) -> None:
+    """requirements file: follow -r includes (cycle-safe), honour #egg=
+    names on VCS/URL lines, ignore comments and other options."""
+    try:
+        real = f.resolve()
+    except OSError:
+        return
+    if real in seen or not f.exists():
+        return
+    seen.add(real)
+    for raw in f.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw.strip()
+        egg = re.search(r"#egg=([A-Za-z0-9_.-]+)", line)
+        if egg:  # git+https://...#egg=name declares name, not "git"
+            py_deps.add(egg.group(1).lower().replace("_", "-"))
+            continue
+        line = line.split(" #", 1)[0].strip()
+        if not line or line.startswith("#"):
+            continue
+        inc = re.match(r"(?:-r|--requirement)[= ]\s*(\S+)", line)
+        if inc:
+            _deps_from_requirements(f.parent / inc.group(1), py_deps, seen)
+            continue
+        if line.startswith("-"):
+            continue  # -e/--index-url/... without #egg= declare nothing
+        if dep := _py_dep_name(line):
+            py_deps.add(dep)
+
+
 def declared_deps(root: Path) -> tuple[set[str], set[str]]:
     """(python deps, js deps) declared in manifests directly under root."""
     py_deps: set[str] = set()
@@ -579,14 +677,8 @@ def declared_deps(root: Path) -> tuple[set[str], set[str]]:
         _deps_from_pyproject(root / "pyproject.toml", py_deps)
     for name in ("requirements.txt", "requirements-dev.txt"):
         f = root / name
-        if not f.exists():
-            continue
-        for raw in f.read_text(encoding="utf-8", errors="replace").splitlines():
-            line = raw.split(" #", 1)[0].strip()
-            if not line or line.startswith(("#", "-")):
-                continue  # comments and -r/-e/--index-url options declare nothing
-            if dep := _py_dep_name(line):
-                py_deps.add(dep)
+        if f.exists():
+            _deps_from_requirements(f, py_deps, set())
     return py_deps, js_deps
 
 
@@ -594,7 +686,8 @@ def _deps_for_file(f: Path, root: Path, cache: dict) -> tuple[set[str], set[str]
     """Manifests from the file's directory up to root (monorepo subpackages)."""
     py_deps, js_deps = set(), set()
     dirs = []
-    d = f.parent
+    root = root.resolve()
+    d = f.resolve().parent
     while True:
         dirs.append(d)
         if d == root or root not in d.parents:
@@ -609,10 +702,9 @@ def _deps_for_file(f: Path, root: Path, cache: dict) -> tuple[set[str], set[str]
 
 
 def _resolve_under(root: Path, target: Path) -> Path:
-    if target.is_absolute():
-        return target
-    candidate = root / target
-    return candidate if candidate.exists() or not target.exists() else target
+    # Relative targets are always under --root; never fall back to cwd,
+    # or `gate --root elsewhere src/app.py` silently checks the wrong tree.
+    return target if target.is_absolute() else root / target
 
 
 def _is_local_py(mod: str, f: Path, root: Path) -> bool:
@@ -634,9 +726,80 @@ def _js_target_exists(base: Path) -> bool:
     return any(c.exists() for c in candidates)
 
 
+# Import name -> distribution name(s); mapping only, the distribution must
+# still be declared (an alias is never a free pass).
+PY_IMPORT_ALIASES = {
+    "yaml": {"pyyaml"}, "cv2": {"opencv-python", "opencv-python-headless"},
+    "pil": {"pillow"}, "sklearn": {"scikit-learn"},
+    "bs4": {"beautifulsoup4"}, "dotenv": {"python-dotenv"},
+    "dateutil": {"python-dateutil"},
+}
+_IMPORT_ERROR_NAMES = {"ImportError", "ModuleNotFoundError", "Exception",
+                       "BaseException"}
+
+
+def _py_declared(mod: str, py_deps: set[str]) -> bool:
+    norm = mod.lower().replace("_", "-")
+    return norm in py_deps or bool(PY_IMPORT_ALIASES.get(mod.lower(), set()) & py_deps)
+
+
+def _is_type_checking(test) -> bool:
+    return (isinstance(test, ast.Name) and test.id == "TYPE_CHECKING") or \
+        (isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING")
+
+
+def _handler_catches_import_error(handler) -> bool:
+    if handler.type is None:  # bare except:
+        return True
+    names = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
+    return any((isinstance(n, ast.Name) and n.id in _IMPORT_ERROR_NAMES) or
+               (isinstance(n, ast.Attribute) and n.attr in _IMPORT_ERROR_NAMES)
+               for n in names)
+
+
+def _collect_py_imports(tree) -> tuple[set[str], set[str]]:
+    """(hard, optional) top-level import names. Imports guarded by
+    try/except ImportError (or broader) or under `if TYPE_CHECKING:` are
+    optional: undeclared ones warn instead of failing the gate. A hard
+    import of the same module anywhere wins over the optional one."""
+    hard, optional = set(), set()
+
+    def visit(node, is_optional):
+        if isinstance(node, ast.Import):
+            (optional if is_optional else hard).update(
+                a.name.split(".")[0] for a in node.names)
+            return
+        if isinstance(node, ast.ImportFrom):
+            if node.module and node.level == 0:
+                (optional if is_optional else hard).add(node.module.split(".")[0])
+            return
+        if isinstance(node, ast.Try):
+            guarded = is_optional or any(
+                _handler_catches_import_error(h) for h in node.handlers)
+            for child in node.body:
+                visit(child, guarded)
+            for handler in node.handlers:
+                for child in handler.body:
+                    visit(child, guarded)
+            for child in node.orelse + node.finalbody:
+                visit(child, is_optional)
+            return
+        if isinstance(node, ast.If) and _is_type_checking(node.test):
+            for child in node.body:
+                visit(child, True)
+            for child in node.orelse:
+                visit(child, is_optional)
+            return
+        for child in ast.iter_child_nodes(node):
+            visit(child, is_optional)
+
+    visit(tree, False)
+    return hard, optional - hard
+
+
 def gate_check(root: Path, targets: list[Path], symbols: list[str]) -> dict:
     stdlib = getattr(sys, "stdlib_module_names", set())
-    problems, checked = [], 0
+    problems, warnings, checked = [], [], 0
     cache: dict = {}
     for raw_target in targets:
         target = _resolve_under(root, raw_target)
@@ -654,20 +817,21 @@ def gate_check(root: Path, targets: list[Path], symbols: list[str]) -> dict:
             text = f.read_text(encoding="utf-8", errors="replace")
             if f.suffix == ".py":
                 try:
-                    tree = ast.parse(text)
-                    mods = set()
-                    for node in ast.walk(tree):
-                        if isinstance(node, ast.Import):
-                            mods.update(a.name.split(".")[0] for a in node.names)
-                        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
-                            mods.add(node.module.split(".")[0])
-                except SyntaxError:
-                    mods = set(PY_IMPORT.findall(text))
-                for mod in sorted(mods):
+                    hard, optional = _collect_py_imports(ast.parse(text))
+                except (SyntaxError, ValueError):
+                    hard, optional = set(PY_IMPORT.findall(text)), set()
+                for mod in sorted(hard | optional):
                     checked += 1
-                    if (mod not in stdlib and not _is_local_py(mod, f, root)
-                            and mod.lower().replace("_", "-") not in py_deps):
-                        problems.append(f"{f}: import '{mod}' is not stdlib, local, or declared")
+                    if (mod in stdlib or _is_local_py(mod, f, root)
+                            or _py_declared(mod, py_deps)):
+                        continue
+                    if mod in optional:
+                        warnings.append(
+                            f"{f}: optional import '{mod}' is not stdlib, "
+                            "local, or declared (warning only)")
+                    else:
+                        problems.append(
+                            f"{f}: import '{mod}' is not stdlib, local, or declared")
             else:
                 for spec in JS_IMPORT.findall(text):
                     checked += 1
@@ -689,15 +853,19 @@ def gate_check(root: Path, targets: list[Path], symbols: list[str]) -> dict:
             problems.append(f"bad --symbol '{spec}', expected path:name")
             continue
         path_str, name = spec.rsplit(":", 1)
+        if not path_str or not name:
+            problems.append(f"bad --symbol '{spec}', expected path:name")
+            continue
         p = _resolve_under(root, Path(path_str))
-        if not p.exists():
-            problems.append(f"missing path for symbol: {path_str}")
+        if not p.is_file():
+            problems.append(f"missing or non-file path for symbol: {path_str}")
         elif not re.search(rf"\b(?:def|class|function|const|let|var)\s+{re.escape(name)}\b",
                            p.read_text(encoding="utf-8", errors="replace")):
             problems.append(f"symbol '{name}' not found in {path_str}")
         else:
             checked += 1
-    return {"ok": not problems, "checked": checked, "problems": problems}
+    return {"ok": not problems, "checked": checked, "problems": problems,
+            "warnings": sorted(set(warnings))}
 
 
 def cmd_gate(args) -> int:
@@ -711,7 +879,17 @@ def cmd_gate(args) -> int:
         print("fact-gate: FAILED")
         for p in report["problems"]:
             print(f"  - {p}")
+    if not args.json:
+        for w in report.get("warnings", []):
+            print(f"  ! warning: {w}")
     return 0 if report["ok"] else 2
+
+
+def _non_negative_int(value: str) -> int:
+    number = int(value)
+    if number < 0:
+        raise argparse.ArgumentTypeError(f"must be >= 0, got {number}")
+    return number
 
 
 def main(argv=None) -> int:
@@ -722,19 +900,20 @@ def main(argv=None) -> int:
     p = sub.add_parser("diet", help="audit always-on instruction files")
     p.add_argument("path", nargs="?", default=".")
     p.add_argument("--json", action="store_true")
-    p.add_argument("--max-tokens", type=int, default=None,
+    p.add_argument("--max-tokens", type=_non_negative_int, default=None,
                    help="exit 1 when the always-on instruction bill exceeds N tokens")
     p.set_defaults(func=cmd_diet)
 
     p = sub.add_parser("squeeze", help="compress noisy output; exit code preserved")
     p.add_argument("--kind", choices=["pytest", "jest", "vitest", "npm", "go", "cargo", "git", "generic"])
     p.add_argument("--file")
-    p.add_argument("--max-lines", type=int, default=60)
+    p.add_argument("--max-lines", type=_non_negative_int, default=60)
     p.add_argument("--json", action="store_true",
                    help="structured report: kind, exit_code, line/token counts, lines")
-    p.add_argument("--max-line-chars", type=int, default=300,
+    p.add_argument("--max-line-chars", type=_non_negative_int, default=300,
                    help="clip single lines longer than this (0 = no clip)")
-    p.add_argument("command", nargs=argparse.REMAINDER)
+    p.add_argument("command", nargs=argparse.REMAINDER,
+                   help="command to run; squeeze flags must come before --")
     p.set_defaults(func=cmd_squeeze)
 
     p = sub.add_parser("gate", help="verify imports/paths/symbols are real")
