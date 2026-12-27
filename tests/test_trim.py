@@ -314,5 +314,153 @@ class StandaloneSkills(unittest.TestCase):
         self.assertEqual(json.loads(proc.stdout)["kind"], "generic")
 
 
+class V024Regressions(unittest.TestCase):
+    """v0.2.4: gate path/optional imports, squeeze CLI errors, manifests."""
+
+    def _project(self, d, files):
+        root = Path(d)
+        for name, text in files.items():
+            f = root / name
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(text)
+        return root
+
+    def test_gate_relative_target_never_falls_back_to_cwd(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = self._project(d, {"src/app.py": "import json\n"})
+            # src/app.py exists under root; a missing one must stay missing
+            # even if a same-named path exists relative to cwd.
+            r = trim.gate_check(root, [Path("src/app.py"), Path("tests/test_trim.py")], [])
+            self.assertFalse(r["ok"])
+            self.assertTrue(any("missing path: tests/test_trim.py" in x
+                                for x in r["problems"]))
+
+    def test_optional_and_type_checking_imports_warn_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = self._project(d, {"app.py": (
+                "from typing import TYPE_CHECKING\n"
+                "if TYPE_CHECKING:\n    import ghost_types\n"
+                "try:\n    import ujson\nexcept ImportError:\n    import json\n"
+                "try:\n    import yaml\nexcept ModuleNotFoundError:\n    yaml = None\n")})
+            r = trim.gate_check(root, [root], [])
+            self.assertTrue(r["ok"], r["problems"])
+            joined = " ".join(r["warnings"])
+            for mod in ("ghost_types", "ujson", "yaml"):
+                self.assertIn(mod, joined)
+
+    def test_hard_import_wins_over_optional_and_alias_needs_declaration(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = self._project(d, {
+                "app.py": "try:\n    import yaml\nexcept ImportError:\n    pass\nimport yaml\n",
+                "requirements.txt": "pyyaml>=6\n"})
+            r = trim.gate_check(root, [root], [])  # yaml -> declared pyyaml
+            self.assertTrue(r["ok"], r["problems"])
+            self.assertEqual(r["warnings"], [])
+            (root / "requirements.txt").write_text("requests\n")
+            r = trim.gate_check(root, [root], [])  # alias is not a free pass
+            self.assertFalse(r["ok"])
+            self.assertEqual(r["warnings"], [])  # hard wins, no warning copy
+
+    def test_unrelated_except_does_not_make_import_optional(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = self._project(d, {"app.py":
+                "try:\n    import ghostpkg\nexcept ValueError:\n    pass\n"})
+            r = trim.gate_check(root, [root], [])
+            self.assertFalse(r["ok"])
+
+    def test_requirements_include_and_egg(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = self._project(d, {
+                "requirements.txt": "-r base.txt\ngit+https://example.com/x.git#egg=cool-pkg\n",
+                "base.txt": "-r requirements.txt\nflask==3\n"})  # cycle must not hang
+            py_deps, _ = trim.declared_deps(root)
+            self.assertIn("flask", py_deps)
+            self.assertIn("cool-pkg", py_deps)
+            self.assertNotIn("git", py_deps)
+
+    def test_package_json_root_self_reference_and_workspace_filters(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = self._project(d, {
+                "package.json": json.dumps({"name": "my-lib",
+                                            "workspaces": ["packages/*", "!packages/skip",
+                                                           "**/nested"]}),
+                "packages/a/package.json": json.dumps({"name": "@scope/a"}),
+                "app.ts": "import x from 'my-lib'\nimport y from '@scope/a'\n"})
+            r = trim.gate_check(root, [root], [])
+            self.assertTrue(r["ok"], r["problems"])
+
+    def test_squeeze_cli_errors(self):
+        self.assertEqual(trim.main(["squeeze", "--", "no-such-cmd-trim-kit"]), 127)
+        with tempfile.NamedTemporaryFile("w", suffix=".log", delete=False) as f:
+            f.write("ERROR boom\n")
+            name = f.name
+        self.assertEqual(trim.main(["squeeze", "--file", name, "--", "echo", "hi"]), 2)
+        with self.assertRaises(SystemExit) as ctx:
+            trim.main(["squeeze", "--max-lines", "-1"])
+        self.assertEqual(ctx.exception.code, 2)
+
+    def test_squeeze_failing_command_never_squeezes_to_silence(self):
+        code = trim.main(["squeeze", "--", sys.executable, "-c",
+                          "print('quiet detail one'); print('quiet detail two');"
+                          "raise SystemExit(3)"])
+        self.assertEqual(code, 3)
+        report = trim._squeeze_report_with_fallback(
+            "quiet detail one\nquiet detail two\n", "pytest", 60, 300, 3)
+        self.assertIn("quiet detail two", "\n".join(report["lines"]))
+        # explicit --max-lines 0 still keeps nothing
+        report = trim._squeeze_report_with_fallback("quiet\n", "pytest", 0, 300, 3)
+        self.assertEqual(report["lines"], [])
+
+    def test_frontmatter_bom(self):
+        fm = trim.parse_frontmatter("\ufeff---\nname: demo\ndescription: hi\n---\n")
+        self.assertEqual(fm["name"], "demo")
+
+    def test_diet_duplicates_skip_code_frontmatter_and_decorations(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            cmd = "python3 -m pip install some-very-long-package-name-here --quiet"
+            (root / "AGENTS.md").write_text(
+                f"```bash\n{cmd}\n```\n{'=' * 50}\n"
+                "- Always run the full test suite before pushing any change.\n")
+            (root / "CLAUDE.md").write_text(
+                f"```bash\n{cmd}\n```\n{'=' * 50}\n"
+                "1. always run the full test suite before pushing any change\n")
+            r = trim.diet_scan(root)
+            self.assertEqual(len(r["duplicates"]), 1)
+            self.assertIn("always run the full test suite", r["duplicates"][0]["rule"])
+
+    def test_diet_resident_tokens_counts_skill_description_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "AGENTS.md").write_text("word " * 200)
+            skill = root / "s"
+            skill.mkdir()
+            (skill / "SKILL.md").write_text(
+                "---\nname: demo\ndescription: short desc here\n---\n" + "body " * 200)
+            r = trim.diet_scan(root)
+            agents = next(f for f in r["files"] if f["path"] == "AGENTS.md")
+            self.assertEqual(r["resident_tokens"],
+                             agents["tokens"] + r["resident_description_tokens"])
+            self.assertLess(r["resident_tokens"], r["total_tokens"])
+
+    def test_squeeze_failed_git_diff_keeps_fatal(self):
+        report = trim._squeeze_report_with_fallback(
+            "fatal: ambiguous argument 'badref': unknown revision\n",
+            "git", 60, 300, 128)
+        self.assertIn("fatal:", "\n".join(report["lines"]))
+        self.assertEqual(
+            trim.detect_kind(["git", "diff", "tests/test_pytest.py"],
+                             "diff --git a/x b/x\n--- FAIL"), "git")
+
+    def test_gate_symbol_directory_or_empty_is_problem_not_crash(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "a.py").write_text("def foo():\n    pass\n")
+            for spec in (".:foo", ":foo", "a.py:"):
+                r = trim.gate_check(root, [], [spec])
+                self.assertFalse(r["ok"], spec)
+                self.assertTrue(r["problems"], spec)
+
+
 if __name__ == "__main__":
     unittest.main()
