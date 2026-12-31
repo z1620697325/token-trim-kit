@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.6
+- estimate_tokens: Hangul, fullwidth forms, emoji and CJK
+  extension/compatibility chars now count ~1 token each (was ~1/4,
+  undercounting Korean/fullwidth/emoji text up to ~4x)
+- squeeze git: renames/copies show `old -> new` (original path was
+  dropped), merge-conflict markers and binary-file changes are
+  counted in the summary instead of squeezed away
+- tests: gate CLI shell covered (exit codes + --json ok/problems)
+
 ## 0.2.5
 - diet: duplicate-rule scan skips YAML frontmatter and fenced code
   blocks, strips ordered-list/quote markers and trailing punctuation,

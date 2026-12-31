@@ -2,7 +2,7 @@
 
 **Trim before, squeeze during, verify after.**
 
-Three thin agent skills, one zero-dependency Python kernel. (v0.2.5) Stop paying
+Three thin agent skills, one zero-dependency Python kernel. (v0.2.6) Stop paying
 tokens for bloated instructions, noisy logs, and hallucinated packages.
 
 ## Measured on the bundled fixtures
