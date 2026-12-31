@@ -18,15 +18,28 @@ import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
-VERSION = "0.2.5"
+VERSION = "0.2.6"
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]|\x1b\][^\x07]*\x07")
 
 
+def _is_dense_token_char(ch: str) -> bool:
+    """Chars that cost ~1 token each, not ~1/4: CJK (incl. Ext-A/B+ and
+    compatibility), kana, Hangul, fullwidth forms and emoji. Counting
+    only U+4E00-9FFF + kana undercounted Korean/fullwidth/emoji ~4x."""
+    cp = ord(ch)
+    return (0x3000 <= cp <= 0x30FF or 0x3400 <= cp <= 0x4DBF
+            or 0x4E00 <= cp <= 0x9FFF or 0xF900 <= cp <= 0xFAFF
+            or 0x1100 <= cp <= 0x11FF or 0x3130 <= cp <= 0x318F
+            or 0xAC00 <= cp <= 0xD7AF or 0xFF00 <= cp <= 0xFFEF
+            or 0x1F300 <= cp <= 0x1FAFF or 0x20000 <= cp <= 0x2FA1F)
+
+
 def estimate_tokens(text: str) -> int:
-    """Rough, documented estimate: ~4 ASCII chars/token, ~1 token per CJK char."""
-    cjk = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff" or "\u3040" <= ch <= "\u30ff")
-    rest = len(text) - cjk
-    return cjk + (rest + 3) // 4
+    """Rough, documented estimate: ~4 ASCII chars/token, ~1 token per
+    dense (CJK/kana/Hangul/fullwidth/emoji) char."""
+    dense = sum(1 for ch in text if _is_dense_token_char(ch))
+    rest = len(text) - dense
+    return dense + (rest + 3) // 4
 
 
 # ---------------------------------------------------------------- diet
@@ -281,6 +294,9 @@ def squeeze_text(text: str, kind: str = "generic", max_lines: int = 60,
 def squeeze_git(lines: list[str], max_lines: int) -> str:
     files, adds, dels, hunks = [], 0, 0, []
     seen_files: set[str] = set()
+    rename_map: dict[str, str] = {}
+    pending_from: str | None = None
+    conflicts = binary = 0
 
     def add_file(name: str) -> None:
         name = name.strip()
@@ -290,7 +306,24 @@ def squeeze_git(lines: list[str], max_lines: int) -> str:
 
     for line in lines:
         if line.startswith("diff --git "):
+            pending_from = None
             add_file(line.split(" b/", 1)[-1])
+        elif line.startswith(("rename from ", "copy from ")):
+            pending_from = line.split(" from ", 1)[1].strip()
+        elif line.startswith(("rename to ", "copy to ")):
+            new = line.split(" to ", 1)[1].strip()
+            if pending_from:
+                rename_map[new] = pending_from
+            pending_from = None
+            add_file(new)
+        elif line.startswith(("<<<<<<<", ">>>>>>>", "|||||||")) or \
+                line.startswith(("diff --cc ", "* Unmerged path ")):
+            conflicts += 1  # never squeeze away a merge conflict
+        elif line.startswith("Binary files ") or line.startswith("GIT binary patch") or \
+                ("| Bin " in line and line.rstrip().endswith("bytes")):
+            binary += 1
+            if "| Bin " in line:
+                add_file(line.split("|", 1)[0])
         elif line.startswith("@@"):
             hunks.append(line)
         elif line.startswith("+") and not line.startswith("+++"):
@@ -302,7 +335,12 @@ def squeeze_git(lines: list[str], max_lines: int) -> str:
     max_lines = max(0, max_lines)
     squeeze_git.omitted = max(0, len(files) - max_lines)
     out = [f"[squeezed {len(lines)} -> summary] {len(files)} file(s), +{adds} -{dels}"]
-    out.extend(f"  {f}" for f in files[:max_lines])
+    out.extend(f"  {rename_map[f]} -> {f}" if f in rename_map else f"  {f}"
+               for f in files[:max_lines])
+    if conflicts:
+        out.append(f"  {conflicts} conflict marker(s) present")
+    if binary:
+        out.append(f"  {binary} binary file(s) changed")
     if squeeze_git.omitted:
         out.append(f"  ... {squeeze_git.omitted} more file(s) omitted")
     if hunks:
