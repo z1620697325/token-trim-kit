@@ -462,5 +462,44 @@ class V024Regressions(unittest.TestCase):
                 self.assertTrue(r["problems"], spec)
 
 
+class V026(unittest.TestCase):
+    def test_estimate_tokens_dense_scripts(self):
+        # Korean/fullwidth/emoji/CJK-ext used to count ~1/4 token each.
+        for s in ("한국한국", "ＡＢＣＤ", "😀😀😀😀", "中文中文", "カタカナ"):
+            self.assertEqual(trim.estimate_tokens(s), 4, s)
+        self.assertEqual(trim.estimate_tokens("abcdefgh"), 2)
+
+    def test_squeeze_git_rename_conflict_binary(self):
+        out = trim.squeeze_git([
+            "diff --git a/old.py b/new.py", "similarity index 90%",
+            "rename from old.py", "rename to new.py",
+            "diff --git a/x.py b/x.py", "<<<<<<< HEAD", "+a", "=======",
+            "+b", ">>>>>>> branch",
+            "diff --git a/logo.png b/logo.png",
+            "Binary files a/logo.png and b/logo.png differ",
+        ], 60)
+        self.assertIn("old.py -> new.py", out)
+        self.assertIn("conflict marker", out)
+        self.assertIn("binary file", out)
+
+    def test_gate_cli_exit_codes_and_json(self):
+        # E16: gate CLI shell (argparse/exit/--json) had no coverage.
+        script = Path(__file__).resolve().parents[1] / "scripts" / "trim.py"
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "a.py").write_text("import totally_made_up_lib\n")
+            bad = subprocess.run([sys.executable, str(script), "gate",
+                                  "--root", d, "--json", "a.py"],
+                                 capture_output=True, text=True)
+            self.assertEqual(bad.returncode, 2)
+            self.assertFalse(json.loads(bad.stdout)["ok"])
+            (root / "a.py").write_text("import os\n")
+            good = subprocess.run([sys.executable, str(script), "gate",
+                                   "--root", d, "--json", "a.py"],
+                                  capture_output=True, text=True)
+            self.assertEqual(good.returncode, 0)
+            self.assertTrue(json.loads(good.stdout)["ok"])
+
+
 if __name__ == "__main__":
     unittest.main()
